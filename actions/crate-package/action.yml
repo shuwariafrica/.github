@@ -1,11 +1,13 @@
 name: Package a crate release
 description: >-
   Packages the admitted crates from a clean checkout of this run's commit with `cargo package
-  --workspace --locked --no-verify`, run outside the tree under a new CARGO_HOME, a target of its
+  --locked --no-verify` and a `--package` for each, so no member marked `publish = false` is
+  packaged, run outside the tree under a new CARGO_HOME, a target of its
   own and RUSTUP_TOOLCHAIN set to the admitted release, so nothing of the tree runs or is read as
   configuration. Writes each crate's `.crate` and crates.io upload body (`.upload`), `order` (the
   publishing order), `changelog.md` (CHANGELOG.md's entry for the version) and SHA256SUMS over
-  them into a new directory, and refuses a crate crate-admit did not admit. Needs rustup in the
+  them into a new directory, and refuses unless cargo packaged exactly those crates at the
+  admitted version. Needs rustup in the
   runner's ~/.cargo/bin, as GitHub's Ubuntu image has it, and jq.
 inputs:
   path:
