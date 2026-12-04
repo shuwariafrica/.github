@@ -66,7 +66,7 @@ changelog_entry() {
 main() {
   local tree rustup work out bin metadata target packaged expected name crate package readme_file json manifest head
   local status list digest tool
-  local -a names
+  local -a names packages
   : "${CHECKOUT:?}" "${TOOLCHAIN:?}" "${VERSION:?}" "${CRATES:?}" "${SHA:?}" "${HOME:?}" "${RUNNER_TEMP:?}"
   : "${GITHUB_OUTPUT:?}" "${GITHUB_WORKSPACE:?}"
   for tool in git jq awk sha256sum find mktemp; do
@@ -98,14 +98,19 @@ main() {
   bin=${bin%/cargo}
   export CARGO_HOME=${work}/cargo-home CARGO_TARGET_DIR=${work}/target RUSTUP_TOOLCHAIN=${TOOLCHAIN} PATH=${bin}:${PATH}
   mkdir -- "${CARGO_HOME}"
-  (cd -- "${work}" && cargo package --manifest-path "${tree}/Cargo.toml" --workspace --locked --no-verify) >&2
+  list=$(jq -r '.[]' <<<"${CRATES}")
+  mapfile -t names <<<"${list}"
+  # Each admitted crate by name: `--workspace` packages a member marked `publish = false` too.
+  packages=()
+  for name in "${names[@]}"; do
+    packages+=(--package "${name}")
+  done
+  (cd -- "${work}" && cargo package --manifest-path "${tree}/Cargo.toml" "${packages[@]}" --locked --no-verify) >&2
   metadata=$(cd -- "${work}" && cargo metadata --manifest-path "${tree}/Cargo.toml" --no-deps --format-version 1 --locked)
   target=$(jq -er '.target_directory' <<<"${metadata}")
   packaged=$(find "${target}/package" -maxdepth 1 -name '*.crate' -printf '%f\n' | LC_ALL=C sort)
   expected=$(jq -r --arg v "${VERSION}" '.[] | "\(.)-\($v).crate"' <<<"${CRATES}" | LC_ALL=C sort)
   [[ ${packaged} == "${expected}" ]] || die "cargo packaged [${packaged//$'\n'/ }], and admit admitted [${expected//$'\n'/ }]"
-  list=$(jq -r '.[]' <<<"${CRATES}")
-  mapfile -t names <<<"${list}"
   for name in "${names[@]}"; do
     crate=${target}/package/${name}-${VERSION}.crate
     package=$(jq -c --arg n "${name}" --arg v "${VERSION}" '.packages[] | select(.name == $n and .version == $v)' <<<"${metadata}")
