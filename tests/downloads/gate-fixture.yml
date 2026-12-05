@@ -1,0 +1,75 @@
+# The publishing workflow a release-taking repository adds as .github/workflows/downloads.yml, the
+# file its download host role's trust names, and the release gate's fixture: placed so in a scratch
+# repository, DOWNLOADS_COMMIT replaced by the commit of `.github` under test, and read by the gate's
+# check-inputs at a release tag. The release run itself is untouched: this runs beside it at the
+# same tag's push, waits, outside any environment, until the release is published, and then puts
+# every release the host lacks onto it, in order, from `release`. Every step is closed: run steps
+# under the closed shell, and `.github`'s actions and the listed third-party ones by full commit,
+# with no env on an action step.
+name: downloads
+
+on:
+  push:
+    tags: ["v[0-9]+.[0-9]+.[0-9]+*"]
+
+permissions:
+  contents: read
+
+jobs:
+  # Holds nothing but the token that reads this repository's releases.
+  wait:
+    name: downloads / wait
+    runs-on: ubuntu-26.04
+    timeout-minutes: 340
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: /usr/bin/env -u GITHUB_ENV -u GITHUB_PATH -u GITHUB_ARTIFACTS /usr/bin/bash --noprofile --norc -euo pipefail -O inherit_errexit {0}
+    steps:
+      - name: Wait for the tag's release to be published
+        uses: shuwariafrica/.github/actions/downloads/wait@DOWNLOADS_COMMIT
+        with:
+          token: ${{ github.token }}
+
+  publish:
+    name: downloads / publish
+    needs: [wait]
+    if: ${{ needs.wait.result == 'success' }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 120
+    environment: release
+    permissions:
+      contents: read
+      attestations: read # release-take holds each release's files to their attestations
+      id-token: write # C1's subkey through the environment's federated identity, and the download host's role
+    defaults:
+      run:
+        shell: /usr/bin/env -u GITHUB_ENV -u GITHUB_PATH -u GITHUB_ARTIFACTS /usr/bin/bash --noprofile --norc -euo pipefail -O inherit_errexit {0}
+    steps:
+      - name: Check out the commit, for its product file
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Import C1's subkey, which signs the apt index
+        id: key
+        uses: shuwariafrica/.github/actions/release-key@c9eb547eceef29c516c5c80bc65f23beb1a0a3e6
+        with:
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          client-id: ${{ vars.RELEASE_SIGNING_CLIENT_ID }}
+          vault-url: ${{ vars.RELEASE_SIGNING_VAULT_URL }}
+          fingerprint: ${{ vars.C1_FINGERPRINT }}
+
+      - name: Put every release the host lacks onto it, in order
+        uses: shuwariafrica/.github/actions/downloads@DOWNLOADS_COMMIT
+        with:
+          role-arn: ${{ vars.DOWNLOADS_ROLE_ARN }}
+          bucket: ${{ vars.DOWNLOADS_BUCKET }}
+          region: ${{ vars.DOWNLOADS_REGION }}
+          product: azkaban
+          product-file: downloads.txt
+          token: ${{ github.token }}
+          workflow: .github/workflows/release.yml
+          gnupghome: ${{ steps.key.outputs.gnupghome }}
+          subkey: ${{ steps.key.outputs.subkey }}

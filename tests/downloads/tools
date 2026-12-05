@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# The downloads tests' stand-in for release-take's tools.sh, which run.sh installs over it in its copy
+# of the tree, @SQV@ and @DATA@ replaced. It keeps tools.sh's contract with its caller: the same
+# usage and refusals, and <directory>/gh and <directory>/sqv in place on exit 0. Its sqv is the
+# workstation's (@SQV@); its gh refuses to run, since no downloads script calls it. Every call is
+# logged to <data>/tools as its two URLs.
+set -euo pipefail
+
+[[ $# -eq 5 ]] || {
+  printf 'usage: tools.sh <directory> <gh archive URL> <its sha256> <sqv package URL> <its sha256>\n' >&2
+  exit 64
+}
+[[ $3 =~ ^[0-9a-f]{64}$ && $5 =~ ^[0-9a-f]{64}$ ]] || {
+  printf 'a digest is 64 lower-case hexadecimal digits\n' >&2
+  exit 64
+}
+[[ ! -e $1 ]] || {
+  printf '%s exists; the tools go into a new directory\n' "$1" >&2
+  exit 64
+}
+printf '%s %s\n' "$2" "$4" >>'@DATA@/tools'
+mkdir -m 755 "$1"
+install -m 755 '@SQV@' "$1/sqv"
+printf '#!/bin/sh\nprintf "gh stand-in: no downloads script runs gh\\n" >&2\nexit 69\n' >"$1/gh"
+chmod 755 "$1/gh"
+version=$("$1/sqv" --version)
+printf 'tools: stand-in gh; %s\n' "${version}"

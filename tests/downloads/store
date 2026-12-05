@@ -1,0 +1,160 @@
+#!/usr/bin/env -S python3 -I
+"""The downloads tests' stand-in for actions/downloads/store.py: the same commands and exit codes over
+a directory, STORE_ROOT, which holds each object at its key, so an apt client reads the repository
+there through file:. Each object's ETag, SHA-256, type, caching and time are under STORE_ROOT/.meta;
+every call is appended to STORE_ROOT/.calls as `<time> <caller> <command> <key> <exit>`, the caller
+being STORE_CALLER and an empty key `-`. Each call holds STORE_ROOT/.flock, so each is atomic as S3's
+requests are. Outside that hold, a list of an apt pool answers STORE_LIST_DELAY seconds after it read
+the keys, and a put into an apt pool waits STORE_POOL_DELAY seconds before it writes, which a test
+sets to order two publishes' reads and writes. head's `date` is this machine's clock, its
+`last_modified` the object's .meta time. A delete's If-Match of `*` matches any ETag, as S3's does.
+As store.py does, every command but list refuses (64) a key outside its grammar, and list prints a
+key holding a character outside it percent-encoded; `read` answers 3 where the object's ETag is not
+the one named, and 70 for a range past its end.
+`assume` writes a session for the web identity token it is handed, mode 600, as store.py's does, once
+the token file holds one; every other command refuses, 64, as store.py's does, unless AWS_CREDENTIALS
+names a session file. With STORE_LOCK_RESENT set, a put of locks/publish where none is writes it and
+answers 412, as S3 answers store.py's resend of a put whose first attempt took effect.
+"""
+
+import fcntl
+import hashlib
+import json
+import os
+import re
+import shutil
+import sys
+import time
+import urllib.parse
+
+ROOT = os.environ["STORE_ROOT"]
+# store.py's own.
+KEY = re.compile(r"^(?!.*//)(?!/)(?!.*/$)[A-Za-z0-9._+~-]+(/[A-Za-z0-9._+~-]+)*$")
+
+
+def unread(key):
+    return not KEY.match(key) or any(part in (".", "..") for part in key.split("/"))
+
+
+def meta_path(key):
+    return os.path.join(ROOT, ".meta", key + ".json")
+
+
+def meta(key):
+    try:
+        with open(meta_path(key)) as f:
+            return json.load(f)
+    except FileNotFoundError:
+        return None
+
+
+def write(key, source, content_type, cache_control):
+    data = open(source, "rb").read()
+    path = os.path.join(ROOT, key)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    os.makedirs(os.path.dirname(meta_path(key)), exist_ok=True)
+    with open(path + ".part", "wb") as f:
+        f.write(data)
+    os.replace(path + ".part", path)
+    m = {"etag": '"' + hashlib.md5(data).hexdigest() + '"', "sha256": hashlib.sha256(data).hexdigest(),
+         "content_type": content_type, "cache_control": cache_control, "last_modified": int(time.time())}
+    with open(meta_path(key), "w") as f:
+        json.dump(m, f)
+    return m["etag"]
+
+
+def run(argv):
+    op, args = argv[0], argv[1:]
+    if op != "assume" and not os.path.isfile(os.environ.get("AWS_CREDENTIALS", "")):
+        return 64, op, []
+    if op in ("put", "get", "read", "head", "delete") and args and unread(args[0]):
+        return 64, args[0], []
+    if op == "put":
+        key, source, content_type, cache_control = args[:4]
+        held = meta(key)
+        if args[4:] == ["--create"] and held is not None:
+            return 3, key, []
+        if args[4:] == ["--create"] and key == "locks/publish" and os.environ.get("STORE_LOCK_RESENT"):
+            write(key, source, content_type, cache_control)
+            return 3, key, []
+        if args[4:5] == ["--replace"]:
+            if held is None:
+                return 4, key, []
+            if held["etag"] != args[5]:
+                return 3, key, []
+        return 0, key, [write(key, source, content_type, cache_control)]
+    if op == "get":
+        key, out = args
+        if meta(key) is None:
+            return 4, key, []
+        shutil.copyfile(os.path.join(ROOT, key), out)
+        return 0, key, []
+    if op == "read":
+        key, etag, offset, length, out = args
+        held = meta(key)
+        if held is None:
+            return 4, key, []
+        if held["etag"] != etag:
+            return 3, key, []
+        data = open(os.path.join(ROOT, key), "rb").read()
+        offset, length = int(offset), int(length)
+        if offset + length > len(data):
+            return 70, key, []
+        with open(out, "wb") as f:
+            f.write(data[offset:offset + length])
+        return 0, key, []
+    if op == "head":
+        (key,) = args
+        held = meta(key)
+        if held is None:
+            return 4, key, []
+        return 0, key, [json.dumps({"etag": held["etag"], "sha256": held["sha256"], "size": os.path.getsize(os.path.join(ROOT, key)),
+                                    "last_modified": held["last_modified"], "date": int(time.time())})]
+    if op == "list":
+        (prefix,) = args
+        base = os.path.join(ROOT, ".meta")
+        keys = []
+        for directory, _, names in os.walk(base):
+            for name in names:
+                key = os.path.relpath(os.path.join(directory, name), base)[: -len(".json")]
+                if key.startswith(prefix):
+                    keys.append(key)
+        return 0, prefix, [urllib.parse.quote(k, safe="/+") for k in sorted(keys)]
+    if op == "assume":
+        role, session, token, out = args
+        if not open(token).read().strip():
+            return 70, role, []
+        fd = os.open(out, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w") as f:
+            json.dump({"AccessKeyId": "ASIASTANDIN", "SecretAccessKey": "stand-in", "SessionToken": session, "Expiration": "-"}, f)
+        return 0, f"{role}@{session}", []
+    if op == "delete":
+        key, flag, etag = args
+        held = meta(key)
+        if held is None:
+            return 4, key, []
+        if flag != "--if-match" or etag not in (held["etag"], "*"):
+            return 3, key, []
+        os.unlink(os.path.join(ROOT, key))
+        os.unlink(meta_path(key))
+        return 0, key, []
+    return 64, op, []
+
+
+def main():
+    os.makedirs(ROOT, exist_ok=True)
+    if sys.argv[1] == "put" and "/pool/" in sys.argv[2]:
+        time.sleep(float(os.environ.get("STORE_POOL_DELAY", "0")))
+    with open(os.path.join(ROOT, ".flock"), "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        status, key, lines = run(sys.argv[1:])
+        with open(os.path.join(ROOT, ".calls"), "a") as calls:
+            calls.write(f"{time.time():.6f} {os.environ.get('STORE_CALLER', '-')} {sys.argv[1]} {urllib.parse.quote(key, safe='/+:@') or '-'} {status}\n")
+    if sys.argv[1] == "list" and "/pool/" in sys.argv[2]:
+        time.sleep(float(os.environ.get("STORE_LIST_DELAY", "0")))
+    for line in lines:
+        print(line)
+    sys.exit(status)
+
+
+main()

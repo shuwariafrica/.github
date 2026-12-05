@@ -1,0 +1,50 @@
+name: Downloads, wait
+description: >-
+  Waits until the run's own tag has a published release in this repository, and fails when none is
+  published within `timeout-minutes`. The publishing workflow's first job runs it, with no
+  environment and `permissions: contents: read`, so nothing that holds a credential waits; the
+  publishing job, which needs it, then starts. The job holds curl and jq in /usr/bin.
+inputs:
+  token:
+    description: github.token, which reads this repository's releases.
+    required: true
+  timeout-minutes:
+    description: How long to wait for the release to be published, in whole minutes.
+    required: false
+    default: "330"
+  interval-seconds:
+    description: How long between two reads of the release.
+    required: false
+    default: "60"
+runs:
+  using: composite
+  steps:
+    # As the downloads action's own step runs, the token on descriptor 3.
+    - name: Wait for the release to be published
+      shell: /usr/bin/bash --posix --noprofile --norc -e -o pipefail {0}
+      env:
+        REPOSITORY_TOKEN: ${{ inputs.token }}
+        TIMEOUT_MINUTES: ${{ inputs.timeout-minutes }}
+        INTERVAL_SECONDS: ${{ inputs.interval-seconds }}
+        # This step's own env is merged last, so the calling step cannot name another run.
+        REPOSITORY: ${{ github.repository }}
+        TAG: ${{ github.ref_name }}
+        BASH_ENV: ""
+        ENV: ""
+        SHELLOPTS: ""
+        BASHOPTS: ""
+        PS4: "+ "
+        LD_PRELOAD: ""
+        LD_LIBRARY_PATH: ""
+        LD_AUDIT: ""
+        GCONV_PATH: ""
+        LC_ALL: C
+        BASH_COMPAT: ""
+      run: |
+        set -euo pipefail
+        exec 3<<REPOSITORY_TOKEN
+        ${REPOSITORY_TOKEN}
+        REPOSITORY_TOKEN
+        exec /usr/bin/env -i PATH=/usr/bin:/bin RUNNER_TEMP="${RUNNER_TEMP:?}" \
+          REPOSITORY="${REPOSITORY}" TAG="${TAG}" TIMEOUT_MINUTES="${TIMEOUT_MINUTES}" INTERVAL_SECONDS="${INTERVAL_SECONDS}" \
+          /usr/bin/bash --noprofile --norc "${GITHUB_ACTION_PATH:?}/wait.sh"

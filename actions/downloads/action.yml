@@ -1,0 +1,115 @@
+name: Downloads
+description: >-
+  Puts every published release of this repository that downloads.shuwari.africa does not hold, and
+  that the infrastructure catalogue does not withhold (keys/withheld.json, which it reads from the
+  bucket), onto it, in SemVer order, the run's own tag's among them, each only once release-take's
+  proofs hold: its tag signed by an admitted core key, its SHA256SUMS signed by C1, each file held
+  to the sums and attested by `workflow`. Its files go to /<product>/<version>/, its Linux packages
+  into the host's apt repository, a pre-release's into the preview suite alone; then, on every run,
+  both suites' indexes, signed with C1's subkey from release-key and listing only packages of
+  releases C1 proves, and the product's page at /<product>/index.html. Files `withheld-files` names
+  stay in the release and off the host. A release counts as held only
+  where it proves. The first release that fails stops the run red, with none after it published. Run
+  it from the publishing workflow's own job, in `release`, at a `v*` tag's push, with `permissions:
+  id-token: write, contents: read, attestations: read`; the job holds curl, jq, python3, dpkg-deb,
+  gzip, gpg, gpgv, tar and coreutils in /usr/bin.
+inputs:
+  role-arn:
+    description: The download host's role for this repository, vars.DOWNLOADS_ROLE_ARN.
+    required: true
+  bucket:
+    description: The download host's bucket, vars.DOWNLOADS_BUCKET.
+    required: true
+  region:
+    description: The bucket's region, vars.DOWNLOADS_REGION.
+    required: true
+  product:
+    description: The product, as the catalogue lists it for this repository.
+    required: true
+  product-file:
+    description: The product's own text for the page (Name, Description, Install, Verify), from its guide.
+    required: true
+  token:
+    description: github.token, which reads this repository's releases and their attestations.
+    required: true
+  workflow:
+    description: The release workflow whose runs attest each release's files, `.github/workflows/<name>.yml`.
+    required: true
+  gnupghome:
+    description: release-key's gnupghome output, whose subkey signs the apt index.
+    required: true
+  subkey:
+    description: release-key's subkey output.
+    required: true
+  withheld-files:
+    description: >-
+      Files of each release the host never serves, as file-name patterns whose one wildcard is `*`,
+      separated by whitespace, such as a release's symbol files. Each stays in the release, its
+      SHA256SUMS and their attestation, and is left off the host and its manifest. A pattern that
+      matches no file of a release the run publishes refuses that release, and one that would
+      match SHA256SUMS, its signature or manifest.json refuses the run.
+    required: false
+    default: ""
+  apt-distribution:
+    description: The distribution the packages are for.
+    required: false
+    default: ubuntu
+  apt-release:
+    description: The distribution's release, whose suite takes a release's packages; `<apt-release>-preview` takes a pre-release's.
+    required: false
+    default: resolute
+runs:
+  using: composite
+  steps:
+    # As release-key's steps run: bash in POSIX mode, env -i handing publish-step.sh only the
+    # variables named, the OIDC request token on descriptor 3 and the repository token on 4, and this
+    # step's own env, which the runner merges last, setting aside what bash, glibc and the loader read
+    # before its first line.
+    - name: Publish to the download host
+      shell: /usr/bin/bash --posix --noprofile --norc -e -o pipefail {0}
+      env:
+        ROLE_ARN: ${{ inputs.role-arn }}
+        BUCKET: ${{ inputs.bucket }}
+        REGION: ${{ inputs.region }}
+        PRODUCT: ${{ inputs.product }}
+        PRODUCT_FILE: ${{ inputs.product-file }}
+        REPOSITORY_TOKEN: ${{ inputs.token }}
+        WORKFLOW: ${{ inputs.workflow }}
+        RELEASE_HOME: ${{ inputs.gnupghome }}
+        SUBKEY: ${{ inputs.subkey }}
+        APT_DISTRIBUTION: ${{ inputs.apt-distribution }}
+        APT_RELEASE: ${{ inputs.apt-release }}
+        WITHHELD_FILES: ${{ inputs.withheld-files }}
+        # This step's own env is merged last, so the calling step cannot name another run.
+        REPOSITORY: ${{ github.repository }}
+        REPOSITORY_ID: ${{ github.repository_id }}
+        TAG: ${{ github.ref_name }}
+        REPOSITORY_REF: ${{ github.repository_id }}:${{ github.ref }}
+        RUN: ${{ github.run_id }}-${{ github.run_attempt }}
+        BASH_ENV: ""
+        ENV: ""
+        SHELLOPTS: ""
+        BASHOPTS: ""
+        PS4: "+ "
+        LD_PRELOAD: ""
+        LD_LIBRARY_PATH: ""
+        LD_AUDIT: ""
+        GCONV_PATH: ""
+        LC_ALL: C
+        BASH_COMPAT: ""
+      run: |
+        set -euo pipefail
+        exec 3<<TOKEN
+        ${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-}
+        TOKEN
+        exec 4<<REPOSITORY_TOKEN
+        ${REPOSITORY_TOKEN}
+        REPOSITORY_TOKEN
+        exec /usr/bin/env -i PATH=/usr/bin:/bin \
+          RUNNER_TEMP="${RUNNER_TEMP:?}" GITHUB_STEP_SUMMARY="${GITHUB_STEP_SUMMARY:-}" \
+          ACTIONS_ID_TOKEN_REQUEST_URL="${ACTIONS_ID_TOKEN_REQUEST_URL:-}" \
+          ROLE_ARN="${ROLE_ARN}" BUCKET="${BUCKET}" REGION="${REGION}" PRODUCT="${PRODUCT}" PRODUCT_FILE="${PRODUCT_FILE}" \
+          WORKFLOW="${WORKFLOW}" GNUPGHOME="${RELEASE_HOME}" SUBKEY="${SUBKEY}" \
+          APT_DISTRIBUTION="${APT_DISTRIBUTION}" APT_RELEASE="${APT_RELEASE}" WITHHELD_FILES="${WITHHELD_FILES}" \
+          REPOSITORY="${REPOSITORY}" REPOSITORY_ID="${REPOSITORY_ID}" TAG="${TAG}" REPOSITORY_REF="${REPOSITORY_REF}" RUN="${RUN}" \
+          /usr/bin/bash --noprofile --norc "${GITHUB_ACTION_PATH:?}/publish-step.sh"
