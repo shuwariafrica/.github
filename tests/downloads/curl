@@ -1,0 +1,60 @@
+#!/usr/bin/env bash
+# The downloads tests' stand-in for curl, first on the catch-up's and the wait's PATH, answering
+# from a stand-in GitHub under @DATA@, which run.sh writes in:
+#   the OIDC request (https://token.example/request), with `Authorization: bearer request-token`:
+#     {"value": "oidc-jwt"};
+#   a list of releases (.../releases?per_page=100&page=<n>), with `Authorization: Bearer
+#     repository-token`: <data>/releases.json for page 1, [] after;
+#   a release by tag (.../releases/tags/<tag>), with that token: 404 until it has been read
+#     <data>/tags/<tag>.after times, then 200 with <data>/tags/<tag>.json, to --output, the code to
+#     --write-out.
+# Every call is logged to <data>/curl as its URL.
+set -euo pipefail
+
+readonly data='@DATA@'
+header='' url='' output='' write='' audience=''
+while (($# > 0)); do
+  case $1 in
+    --header)
+      [[ $2 != @* ]] || header=$(<"${2#@}")
+      shift 2
+      ;;
+    --output) output=$2 && shift 2 ;;
+    --write-out) write=$2 && shift 2 ;;
+    --data-urlencode) audience=$2 && shift 2 ;;
+    https://*) url=$1 && shift ;;
+    *) shift ;;
+  esac
+done
+printf '%s\n' "${url}" >>"${data}/curl"
+case ${url} in
+  https://token.example/request)
+    [[ ${header} == 'Authorization: bearer request-token' && ${audience} == audience=sts.amazonaws.com ]] || exit 22
+    printf '{"value": "oidc-jwt"}\n'
+    ;;
+  https://api.github.com/repos/*/releases\?per_page=100\&page=*)
+    [[ ${header} == 'Authorization: Bearer repository-token' ]] || exit 22
+    if [[ ${url} == *'&page=1' ]]; then cat -- "${data}/releases.json"; else printf '[]\n'; fi
+    ;;
+  https://api.github.com/repos/*/releases/tags/*)
+    [[ ${header} == 'Authorization: Bearer repository-token' ]] || exit 22
+    tag=${url##*/}
+    count=0
+    [[ ! -f ${data}/tags/${tag}.read ]] || count=$(<"${data}/tags/${tag}.read")
+    count=$((count + 1))
+    printf '%s\n' "${count}" >"${data}/tags/${tag}.read"
+    after=$(<"${data}/tags/${tag}.after")
+    if ((count > after)); then
+      cp -- "${data}/tags/${tag}.json" "${output}"
+      code=200
+    else
+      printf '{"message": "Not Found"}\n' >"${output}"
+      code=404
+    fi
+    [[ -z ${write} ]] || printf '%s' "${code}"
+    ;;
+  *)
+    printf 'curl stand-in: no answer for %s\n' "${url}" >&2
+    exit 6
+    ;;
+esac

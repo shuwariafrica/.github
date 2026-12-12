@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+# The downloads tests' stand-in for release-take's take.sh, which run.sh installs over it in its copy
+# of the tree, @DATA@ replaced by its stand-in GitHub (take.sh is handed no environment of the
+# caller's, so the path is in the file). It keeps take.sh's contract with its caller: under the same
+# variables, the token on descriptor 3, it places <data>/releases/<tag>/ at GITHUB_WORKSPACE/TAKE_PATH
+# and writes `commit` to GITHUB_OUTPUT only once its proofs pass, and otherwise exits 65 having
+# placed nothing. Its proofs: no <data>/releases/<tag>.unsigned (the tag's signature, which take.sh
+# holds to the core keys); SHA256SUMS.asc a signature of SHA256SUMS by the key of this tree's
+# signing/c1-public.asc, under gpgv; every asset named by the sums, and every file held to them.
+# Every call is logged to <data>/takes as `<tag> <exit>`.
+# shellcheck disable=SC2154 # TAKE_TAG is take.sh's environment, status the trap's own
+set -euo pipefail
+shopt -s inherit_errexit
+
+readonly data='@DATA@'
+trap 'status=$?; printf "%s %s\n" "${TAKE_TAG:-?}" "${status}" >>"${data}/takes"' EXIT
+
+refuse() {
+  printf '::error title=release-take::%s\n' "$1" >&2
+  exit 65
+}
+
+: "${TAKE_REPOSITORY_ID:?}" "${TAKE_TAG:?}" "${TAKE_WORKFLOW:?}" "${TAKE_PATH:?}" "${GITHUB_WORKSPACE:?}" "${GITHUB_OUTPUT:?}"
+: "${GITHUB_ACTION_PATH:?}" "${RUNNER_TEMP:?}"
+: "${TAKE_GH_URL:?}" "${TAKE_GH_SHA256:?}" "${TAKE_SQV_URL:?}" "${TAKE_SQV_SHA256:?}" "${TAKE_HKP:?}" "${TAKE_VKS:?}"
+token=''
+IFS= read -r -u 3 token || [[ -n ${token} ]] || refuse 'no token on descriptor 3'
+[[ ${token} == repository-token ]] || refuse "the token is not the repository's: ${token}"
+release="${data}/releases/${TAKE_TAG}"
+[[ -d ${release} ]] || refuse "${TAKE_TAG} has no release"
+[[ ! -e ${release}.unsigned ]] || refuse "the tag ${TAKE_TAG} carries no signature by an admitted core key"
+work=$(mktemp -d -p "${RUNNER_TEMP}")
+trap 'status=$?; rm -rf -- "${work}"; printf "%s %s\n" "${TAKE_TAG:-?}" "${status}" >>"${data}/takes"' EXIT
+mkdir -m 700 "${work}/home"
+gpg --homedir "${work}/home" --batch --quiet --dearmor --output "${work}/c1.gpg" "${GITHUB_ACTION_PATH}/../../signing/c1-public.asc"
+gpgv --quiet --keyring "${work}/c1.gpg" "${release}/SHA256SUMS.asc" "${release}/SHA256SUMS" 2>/dev/null ||
+  refuse "SHA256SUMS is no signature by C1"
+for file in "${release}"/*; do
+  name=${file##*/}
+  [[ ${name} == SHA256SUMS || ${name} == SHA256SUMS.asc ]] && continue
+  grep -q "  ${name}\$" "${release}/SHA256SUMS" || refuse "the release holds ${name}, which SHA256SUMS does not name"
+done
+(cd "${release}" && sha256sum --check --strict --quiet SHA256SUMS) || refuse 'the release does not match its SHA256SUMS'
+mkdir -p "${GITHUB_WORKSPACE}/${TAKE_PATH}"
+cp -- "${release}"/* "${GITHUB_WORKSPACE}/${TAKE_PATH}/"
+printf 'commit=%040d\n' 0 >>"${GITHUB_OUTPUT}"
+gpgconf --homedir "${work}/home" --kill all 2>/dev/null || true # its agent may never have started
