@@ -8,6 +8,10 @@ inputs:
     description: 'A JSON object of permissions no wider than the grant''s, such as {"contents":"read"}; empty for the grant''s own.'
     required: false
     default: ''
+  repository-ids:
+    description: Ids of repositories the grant reaches, decimal and separated by whitespace, to which the token is narrowed; empty for the grant's own.
+    required: false
+    default: ''
   broker-url:
     description: The broker's URL, the organisation's variable vars.TOKEN_BROKER_URL, which the caller passes since an action cannot read vars.
     required: true
@@ -29,6 +33,7 @@ runs:
       env:
         APP: ${{ inputs.app }}
         PERMISSIONS: ${{ inputs.permissions }}
+        REPOSITORY_IDS: ${{ inputs.repository-ids }}
         BROKER_URL: ${{ inputs.broker-url }}
         BASH_ENV: ""
         ENV: ""
@@ -48,5 +53,5 @@ runs:
         TOKEN
         exec /usr/bin/env -i PATH=/usr/bin:/bin GITHUB_OUTPUT="${GITHUB_OUTPUT:?}" \
           ACTIONS_ID_TOKEN_REQUEST_URL="${ACTIONS_ID_TOKEN_REQUEST_URL:-}" \
-          APP="${APP}" PERMISSIONS="${PERMISSIONS}" BROKER_URL="${BROKER_URL}" \
+          APP="${APP}" PERMISSIONS="${PERMISSIONS}" REPOSITORY_IDS="${REPOSITORY_IDS}" BROKER_URL="${BROKER_URL}" \
           /usr/bin/bash --noprofile --norc "${GITHUB_ACTION_PATH:?}/broker-token.sh"

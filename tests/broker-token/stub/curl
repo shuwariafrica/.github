@@ -1,0 +1,28 @@
+#!/usr/bin/bash
+# Stands in for curl in the broker-token cases that source the script, linked as <case>/bin/curl.
+# Answers the OIDC request with a token, and the broker's POST with 200 and a token over the
+# repositories and permissions its body asks for, as the broker grants a request within its grant.
+# Records each URL in <case>/calls and the body sent to the broker in <case>/sent.
+set -euo pipefail
+shopt -s inherit_errexit
+record=${0%/bin/curl}
+out='' data='' url=''
+while (($# > 0)); do
+  case $1 in
+    -o) out=$2 && shift ;;
+    --data) data=${2#@} && shift ;;
+    -H | -w | -X | --max-time) shift ;;
+    -*) ;;
+    *) url=$1 ;;
+  esac
+  shift
+done
+printf '%s\n' "${url}" >>"${record}/calls"
+if [[ -z ${data} ]]; then
+  printf '{"value": "oidc-jwt"}'
+  exit
+fi
+/usr/bin/cat -- "${data}" >"${record}/sent"
+/usr/bin/jq -c '{token: "ghs_stub", expires_at: "2026-12-20T13:00:00Z", permissions: (.permissions // {}),
+  repository_ids: (.repository_ids // [])}' "${data}" >"${out}"
+printf 200
