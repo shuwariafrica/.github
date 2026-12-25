@@ -25,3 +25,15 @@ package manager; a tool on `GITHUB_PATH` is not reached. A step that runs a node
 bash, and its `env` clears the same variables for the loader's sake.
 
 Each action's tests are in `tests/<action>/run.sh`, which states its usage.
+
+## The checks a release must pin
+
+`release/checks.json` says what is in force for the private projects' releases, and each release's
+`admit` reads it here, on `main`, with its own token:
+
+- `private-crates`: the one commit of `shuwariafrica/private-crates` that every pin of its actions names;
+- `git-sources`: by a repository's id, what its release may take by git, and from which branch. A
+  repository not named takes nothing by git.
+
+A release that pins anything else is refused before it builds. So a change here comes first, and each
+project moves its pins before its next tag.
