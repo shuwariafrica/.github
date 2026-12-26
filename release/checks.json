@@ -1,0 +1,9 @@
+{
+  "private-crates": "fdad6f94e3529a68bb99f56126680c06bc1b9a3a",
+  "git-sources": {
+    "1442129325": [
+      { "repository": "https://github.com/microsoft/windows-rs", "branch": "master" },
+      { "repository": "https://github.com/shuwariafrica/pamba", "branch": "main" }
+    ]
+  }
+}
