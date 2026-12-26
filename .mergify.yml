@@ -93,3 +93,6 @@ pull_request_rules:
       label:
         toggle:
           - github_actions
+scopes:
+  source:
+    files: {}
