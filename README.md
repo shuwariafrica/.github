@@ -37,3 +37,16 @@ Each action's tests are in `tests/<action>/run.sh`, which states its usage.
 
 A release that pins anything else is refused before it builds. So a change here comes first, and each
 project moves its pins before its next tag.
+
+## What the download host takes, and withholds
+
+`release/downloads.json` says whose releases go onto `downloads.shuwari.africa`, and each publishing
+run of `actions/downloads` reads it here, on `main`, with its own token:
+
+- `publishers`: by product, the id of the one repository that publishes it;
+- `withheld`: the releases the host does not carry, each as `repository_id`, `product`, its exact
+  `tag` and the `reason`, one line, which the product's page shows. An entry keeps a release off the
+  host and never takes one down.
+
+A run stops before it publishes anything where the file cannot be read or is not of this shape, or
+does not give the product to the run's repository. An owner of the organisation alone can change it.

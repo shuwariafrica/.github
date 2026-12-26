@@ -28,7 +28,7 @@
 # its own control fields, while its release's asset may be named otherwise.
 # Valid-Until is not written: a re-signing on a schedule would need C1's subkey outside a gated
 # release run. So a client served an old signed index takes it as current until it reads a newer
-# one, which TLS to CloudFront, and the Date no client goes back behind, stand against.
+# one, which TLS to the host, and the Date no client goes back behind, stand against.
 # Environment: STORE; for index, GNUPGHOME and SUBKEY (release-key's outputs), REPOSITORY_REF
 # (<repository id>:<ref>), which each signature names, prove.sh's C1_SERVED and PUBLISHERS, and
 # GITHUB_STEP_SUMMARY where the job has one. Exit 65 for a package refused, or one this run
@@ -336,7 +336,7 @@ index() { # distribution, suite, [file of the keys it must list]
   # The by-hash copies first, then the canonical names, InRelease last: a client that reads the new
   # InRelease finds every file it names. "The current version must and two or more previous versions
   # of a file should be available" (the format, by-hash), so no copy is removed, and each is written
-  # once: the edges cache it a year.
+  # once: a client may cache it a year.
   local file algorithm command sum type
   for file in Packages Packages.gz; do
     type=$(content_type "${file}")
@@ -356,9 +356,8 @@ index() { # distribution, suite, [file of the keys it must list]
 
 # Puts a by-hash copy where none is. One already there is left as it is where its stored SHA-256 is
 # the file's, the one its name gives (a SHA256 copy's name is that SHA-256, an MD5Sum copy's the MD5
-# of the same file); otherwise apt would refuse it at every edge for a year, so the run stops,
-# naming it for an administrator, whose removal of it the edges keep serving until its path is
-# invalidated.
+# of the same file); otherwise apt would refuse it, so the run stops, naming it for an administrator
+# to remove.
 by_hash() { # key, file, content type
   local key=$1 file=$2 type=$3 status=0 head stored here_sum
   "${STORE}" put "${key}" "${file}" "${type}" "${ONCE}" --create >/dev/null || status=$?
@@ -369,7 +368,7 @@ by_hash() { # key, file, content type
       stored=$(jq -r '.sha256 // ""' <<<"${head}")
       here_sum=$(sha256sum <"${file}")
       [[ ${stored} == "${here_sum%% *}" ]] ||
-        refuse 65 '%s holds other bytes than its name gives: an administrator removes it and invalidates /%s at CloudFront, and the run is made again' "${key}" "${key}"
+        refuse 65 '%s holds other bytes than its name gives: an administrator removes it, and the run is made again' "${key}"
       ;;
     *) exit "${status}" ;;
   esac

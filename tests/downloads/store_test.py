@@ -1,5 +1,5 @@
 """store.py's own cases: its Signature Version 4 against AWS's test suite (aws4/, Apache 2.0, AWS's
-NOTICE beside it), and every command against a local HTTP stand-in for S3 and STS that records each
+NOTICE beside it), and every command against a local HTTP stand-in for R2 that records each
 request, signs it again from what arrived, and answers as the case sets.
 Usage: python3 -I store_test.py <store.py> [-v]"""
 
@@ -15,6 +15,7 @@ import tempfile
 import threading
 import time
 import unittest
+import unittest.mock
 import urllib.parse
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -28,7 +29,7 @@ SECRET = "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY"
 # How long a stalled answer holds back, ten times the timeout the stalling cases give store.py; the
 # case ends the stall at its close.
 STALL = 5
-CREDENTIALS = {"AccessKeyId": "AKIDEXAMPLE", "SecretAccessKey": SECRET, "SessionToken": "session-token"}
+CREDENTIALS = {"AccessKeyId": "AKIDEXAMPLE", "SecretAccessKey": SECRET}
 
 
 class Vectors(unittest.TestCase):
@@ -46,10 +47,6 @@ class Vectors(unittest.TestCase):
                 for line in lines[1:]:
                     name, _, value = line.partition(":")
                     headers[name.lower()] = value.strip()
-                creq = (vector / f"{vector.name}.creq").read_text().replace("\r", "")
-                for line in creq.split("\n"):
-                    if line.startswith("x-amz-security-token:"):
-                        headers["x-amz-security-token"] = line.partition(":")[2]
                 payload = hashlib.sha256(body.encode()).hexdigest()
                 canonical = store.canonical_query(urllib.parse.parse_qsl(query, keep_blank_values=True))
                 got = store.authorization(method, path, canonical, headers, payload, "AKIDEXAMPLE", SECRET,
@@ -99,7 +96,7 @@ class Against(unittest.TestCase):
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.base = f"http://127.0.0.1:{self.server.server_port}"
         self.slept = []
-        self.bucket = store.Bucket(self.base, "us-east-2", "503561451143", CREDENTIALS, sleep=self.slept.append)
+        self.bucket = store.Bucket(self.base, "downloads", CREDENTIALS, sleep=self.slept.append)
         self.work = tempfile.TemporaryDirectory()
         self.file = os.path.join(self.work.name, "file")
         pathlib.Path(self.file).write_bytes(b"a release\n")
@@ -114,13 +111,13 @@ class Against(unittest.TestCase):
         self.server.answers.append((status, headers or {}, body, stall))
 
     def resigned(self, request):
-        """The Authorization header S3 would compute from the request as it arrived."""
+        """The Authorization header R2 would compute from the request as it arrived."""
         headers = {k.lower(): v for k, v in request["headers"].items()}
         signed = headers["authorization"].split("SignedHeaders=")[1].split(",")[0].split(";")
         path, _, query = request["path"].partition("?")
         canonical = store.canonical_query(urllib.parse.parse_qsl(query, keep_blank_values=True))
         return store.authorization(request["method"], path, canonical, {n: headers[n] for n in signed},
-                                   headers["x-amz-content-sha256"], "AKIDEXAMPLE", SECRET, headers["x-amz-date"], "us-east-2", "s3")
+                                   headers["x-amz-content-sha256"], "AKIDEXAMPLE", SECRET, headers["x-amz-date"], "auto", "s3")
 
     def test_a_create_puts_only_where_no_object_is_and_signs_what_it_sends(self):
         self.answer(200, {"ETag": '"e1"'})
@@ -129,15 +126,16 @@ class Against(unittest.TestCase):
         (r,) = self.server.requests
         h = {k.lower(): v for k, v in r["headers"].items()}
         digest = hashlib.sha256(b"a release\n")
-        self.assertEqual((r["method"], r["path"], r["body"]), ("PUT", "/azkaban/1.2.3/SHA256SUMS", b"a release\n"))
+        self.assertEqual((r["method"], r["path"], r["body"]), ("PUT", "/downloads/azkaban/1.2.3/SHA256SUMS", b"a release\n"))
         self.assertEqual(h["if-none-match"], "*")
         self.assertEqual(h["x-amz-content-sha256"], digest.hexdigest())
         self.assertEqual(h["x-amz-checksum-sha256"], base64.b64encode(digest.digest()).decode())
         self.assertEqual((h["content-type"], h["cache-control"]), ("text/plain", "public, max-age=60"))
-        self.assertEqual((h["x-amz-expected-bucket-owner"], h["x-amz-security-token"]), ("503561451143", "session-token"))
+        # R2 answers 501 to a request that names an expected owner.
+        self.assertNotIn("x-amz-expected-bucket-owner", h)
         signed = h["authorization"].split("SignedHeaders=")[1].split(",")[0].split(";")
         for name in ("host", "if-none-match", "x-amz-checksum-sha256", "x-amz-content-sha256", "x-amz-date",
-                     "x-amz-expected-bucket-owner", "x-amz-security-token", "content-type", "cache-control"):
+                     "content-type", "cache-control"):
             self.assertIn(name, signed)
         self.assertEqual(h["authorization"], self.resigned(r))
 
@@ -145,7 +143,7 @@ class Against(unittest.TestCase):
         self.answer(200, {"ETag": '"e1"'})
         self.bucket.put("apt/ubuntu/pool/resolute/azkaban/azkaban-app_1.3.0~alpha.1+b2_amd64.deb", self.file, "a", "b")
         (r,) = self.server.requests
-        self.assertEqual(r["path"], "/apt/ubuntu/pool/resolute/azkaban/azkaban-app_1.3.0~alpha.1%2Bb2_amd64.deb")
+        self.assertEqual(r["path"], "/downloads/apt/ubuntu/pool/resolute/azkaban/azkaban-app_1.3.0~alpha.1%2Bb2_amd64.deb")
         self.assertEqual({k.lower(): v for k, v in r["headers"].items()}["authorization"], self.resigned(r))
 
     def test_a_replace_names_the_etag_it_replaces(self):
@@ -164,24 +162,13 @@ class Against(unittest.TestCase):
             self.bucket.head("k")
         self.assertEqual(raised.exception.code, 4)
 
-    def test_a_conflicting_write_is_sent_again_and_is_five_once_it_keeps_conflicting(self):
-        self.answer(409)
+    def test_a_throttled_write_is_sent_again_whole_with_a_growing_wait(self):
+        self.answer(429)
+        self.answer(503)
         self.answer(200, {"ETag": '"e1"'})
         self.assertEqual(self.bucket.put("k", self.file, "a", "b", {"if-none-match": "*"}), '"e1"')
-        self.assertEqual(len(self.server.requests), 2)
-        self.assertEqual(self.server.requests[1]["body"], b"a release\n")
-        for _ in range(store.ATTEMPTS):
-            self.answer(409)
-        with self.assertRaises(store.Refused) as raised:
-            self.bucket.put("k", self.file, "a", "b", {"if-none-match": "*"})
-        self.assertEqual(raised.exception.code, 5)
-
-    def test_throttling_is_retried_with_a_growing_wait(self):
-        self.answer(503)
-        self.answer(503)
-        self.answer(200, {"ETag": '"e1"'})
-        self.bucket.put("k", self.file, "a", "b")
         self.assertEqual(self.slept, [1, 2])
+        self.assertEqual([r["body"] for r in self.server.requests], [b"a release\n"] * 3)
 
     def test_any_other_refusal_is_seventy(self):
         self.answer(403, body=b"<Error><Code>AccessDenied</Code><Message>no</Message></Error>")
@@ -199,7 +186,7 @@ class Against(unittest.TestCase):
         self.assertEqual(raised.exception.code, 70)
         self.assertEqual(len(self.server.requests), 1)
 
-    def test_head_gives_the_stored_digest_and_s3s_own_times(self):
+    def test_head_gives_the_stored_digest_and_r2s_own_times(self):
         digest = hashlib.sha256(b"a release\n").digest()
         self.answer(200, {"ETag": '"e1"', "x-amz-checksum-sha256": base64.b64encode(digest).decode(),
                           "Last-Modified": "Mon, 16 Nov 2026 08:00:00 GMT", "Date": "Mon, 16 Nov 2026 08:31:00 GMT"})
@@ -220,7 +207,7 @@ class Against(unittest.TestCase):
         self.assertFalse(os.path.exists(refused) or os.path.exists(refused + ".part"))
 
     def test_an_answer_that_stalls_is_one_more_failed_attempt(self):
-        bucket = store.Bucket(self.base, "us-east-2", "503561451143", CREDENTIALS, sleep=self.slept.append, timeout=0.5)
+        bucket = store.Bucket(self.base, "downloads", CREDENTIALS, sleep=self.slept.append, timeout=0.5)
         times = {"ETag": '"e1"', "Last-Modified": "Mon, 16 Nov 2026 08:00:00 GMT", "Date": "Mon, 16 Nov 2026 08:00:00 GMT"}
         self.answer(200, dict(times, ETag='"stalled"'), stall="before")
         self.answer(200, times)
@@ -230,7 +217,7 @@ class Against(unittest.TestCase):
         self.assertEqual((len(self.server.requests), self.slept), (2, [1]))
 
     def test_a_body_that_stalls_is_read_again_whole(self):
-        bucket = store.Bucket(self.base, "us-east-2", "503561451143", CREDENTIALS, sleep=self.slept.append, timeout=0.5)
+        bucket = store.Bucket(self.base, "downloads", CREDENTIALS, sleep=self.slept.append, timeout=0.5)
         out = os.path.join(self.work.name, "out")
         good = base64.b64encode(hashlib.sha256(b"a release\n").digest()).decode()
         self.answer(200, {"x-amz-checksum-sha256": good}, b"a release\n", stall="body")
@@ -255,7 +242,7 @@ class Against(unittest.TestCase):
             self.assertEqual({k.lower(): v for k, v in r["headers"].items()}["authorization"], self.resigned(r))
 
     def test_list_decodes_the_keys_it_asks_for_encoded(self):
-        # A key holding a newline and one holding a space and a plus, as S3 encodes them for
+        # A key holding a newline and one holding a space and a plus, as S3's API encodes them for
         # encoding-type=url.
         self.answer(200, body=('<ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><EncodingType>url</EncodingType>'
                                "<Contents><Key>apt/a%0Ab.deb</Key></Contents><Contents><Key>apt/c+d%2Be.deb</Key></Contents>"
@@ -299,41 +286,18 @@ class Against(unittest.TestCase):
             self.bucket.delete("locks/publish", '"e1"')
         self.assertEqual(raised.exception.code, 3)
 
-    def test_assume_sends_the_token_in_the_form_and_reads_the_session(self):
-        self.answer(200, body=b'<AssumeRoleWithWebIdentityResponse xmlns="https://sts.amazonaws.com/doc/2011-06-15/">'
-                    b"<AssumeRoleWithWebIdentityResult><Credentials><AccessKeyId>ASIA1</AccessKeyId>"
-                    b"<SecretAccessKey>s3cret</SecretAccessKey><SessionToken>t0ken</SessionToken>"
-                    b"<Expiration>2026-11-16T09:00:00Z</Expiration></Credentials></AssumeRoleWithWebIdentityResult>"
-                    b"</AssumeRoleWithWebIdentityResponse>")
-        got = store.assume(self.base, "arn:aws:iam::503561451143:role/r", "downloads-1-1", "oidc.jwt")
-        self.assertEqual(got, {"AccessKeyId": "ASIA1", "SecretAccessKey": "s3cret", "SessionToken": "t0ken", "Expiration": "2026-11-16T09:00:00Z"})
+    def test_a_command_reaches_the_bucket_its_environment_names_with_the_key_its_file_holds(self):
+        credentials = os.path.join(self.work.name, "store.json")
+        pathlib.Path(credentials).write_text(json.dumps(CREDENTIALS))
+        out = os.path.join(self.work.name, "out")
+        self.answer(200, body=b"a release\n")
+        named = {"STORE_ENDPOINT": self.base, "STORE_BUCKET": "shuwari-downloads", "STORE_CREDENTIALS": credentials}
+        with unittest.mock.patch.dict(os.environ, named):
+            store.main(["get", "azkaban/1.2.3/SHA256SUMS", out])
+        self.assertEqual(pathlib.Path(out).read_bytes(), b"a release\n")
         (r,) = self.server.requests
-        self.assertEqual((r["method"], r["path"]), ("POST", "/"))
-        self.assertNotIn("oidc.jwt", r["path"])
-        self.assertEqual(urllib.parse.parse_qs(r["body"].decode()), {
-            "Action": ["AssumeRoleWithWebIdentity"], "Version": ["2011-06-15"], "RoleArn": ["arn:aws:iam::503561451143:role/r"],
-            "RoleSessionName": ["downloads-1-1"], "WebIdentityToken": ["oidc.jwt"], "DurationSeconds": ["3600"]})
-
-    def test_assume_sends_again_after_a_stalled_answer(self):
-        credentials = (b'<AssumeRoleWithWebIdentityResponse xmlns="https://sts.amazonaws.com/doc/2011-06-15/">'
-                       b"<AssumeRoleWithWebIdentityResult><Credentials><AccessKeyId>ASIA1</AccessKeyId>"
-                       b"<SecretAccessKey>s3cret</SecretAccessKey><SessionToken>t0ken</SessionToken>"
-                       b"<Expiration>2026-11-16T09:00:00Z</Expiration></Credentials></AssumeRoleWithWebIdentityResult>"
-                       b"</AssumeRoleWithWebIdentityResponse>")
-        self.answer(200, body=credentials, stall="before")
-        self.answer(200, body=credentials)
-        started = time.monotonic()
-        got = store.assume(self.base, "arn:aws:iam::503561451143:role/r", "s", "t", timeout=0.5, sleep=self.slept.append)
-        self.assertLess(time.monotonic() - started, STALL / 2)
-        self.assertEqual((got["SessionToken"], len(self.server.requests), self.slept), ("t0ken", 2, [1]))
-
-    def test_assume_refused_names_stss_code(self):
-        self.answer(403, body=b'<ErrorResponse xmlns="https://sts.amazonaws.com/doc/2011-06-15/"><Error><Type>Sender</Type>'
-                    b"<Code>AccessDenied</Code><Message>Not authorized</Message></Error></ErrorResponse>")
-        with self.assertRaises(store.Refused) as raised:
-            store.assume(self.base, "arn:aws:iam::503561451143:role/r", "s", "t")
-        self.assertEqual(raised.exception.code, 70)
-        self.assertIn("AccessDenied", str(raised.exception))
+        self.assertEqual(r["path"], "/shuwari-downloads/azkaban/1.2.3/SHA256SUMS")
+        self.assertEqual({k.lower(): v for k, v in r["headers"].items()}["authorization"], self.resigned(r))
 
 
 class Keys(unittest.TestCase):

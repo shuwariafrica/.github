@@ -2,12 +2,12 @@
 # Targets: the workstation's bash 5.3 (Fedora 44). Runs the downloads action's scripts against a
 # stand-in for its store on the local filesystem (tests/downloads/store), with keys made here
 # standing for C1 in a copy of the tree whose signing/c1-public.asc is the test key's, each case's
-# store holding that key and the publishers' record as the infrastructure root writes them; its step
+# store holding that key; release/downloads.json as a stand-in GitHub answers it; its step
 # as the runner runs it (tests/step.sh); store.py's own cases (store_test.py); and an operator's apt,
 # in the pinned Ubuntu 26.04 image under `podman run --network none`, against the repository the
 # scripts built. Nothing leaves the machine.
 # Usage: run.sh [--tree <directory>] [<case>...]
-#   --tree  a tree holding actions/downloads and actions/key-vault; this repository's by default, or
+#   --tree  a tree holding actions/downloads and the actions it runs; this repository's by default, or
 #           another commit's (`git archive <commit> actions`) to show a case red there.
 # Prints `ok` or `FAIL` per case and the counts. Exit 0 when every case named (all by default)
 # passed; 1 when one failed; 64 for usage; 69 for an absent tool or image.
@@ -116,31 +116,21 @@ debs_of() { # release directory: its packages, one a line
   printf '%s\n' "$1"/*.deb
 }
 
-# What the infrastructure root writes beside the key, withholding nothing, and the key itself (the
-# tree's, or <key>), put into a case's store.
+# C1's key as the host serves it (the tree's, or <key>), put into a case's store.
 seed() { # store, [key]
-  local -a call=(env -i "${direct[@]}" STORE_ROOT="$1" STORE_CALLER=seed "${here}/store")
-  "${call[@]}" put keys/shuwari-release.asc "${2:-${work}/tree/signing/c1-public.asc}" application/pgp-keys 'public, max-age=60' >/dev/null
-  "${call[@]}" put keys/publishers.json "${work}/publishers.json" application/json no-store >/dev/null
-  "${call[@]}" put keys/withheld.json "${work}/withheld.json" application/json no-store >/dev/null
+  env -i "${direct[@]}" STORE_ROOT="$1" STORE_CALLER=seed "${here}/store" put keys/shuwari-release.asc \
+    "${2:-${work}/tree/signing/c1-public.asc}" application/pgp-keys 'public, max-age=60' >/dev/null
 }
 
-# keys/withheld.json as the infrastructure root writes it, in place of the seeded one: an entry for
-# each `<repository id>,<product>,<tag>,<reason>`, the reason running to the argument's end.
-withholding() { # store, entry...
-  local store=$1 entry id product tag reason
-  shift
+# The stand-in GitHub's release/downloads.json, with these withheld: an entry for each
+# `<repository id>,<product>,<tag>,<reason>`, the reason running to the argument's end.
+withholding() { # entry...
+  local entry id product tag reason
   for entry in "$@"; do
     IFS=, read -r id product tag reason <<<"${entry}"
     jq -n --argjson id "${id}" --arg product "${product}" --arg tag "${tag}" --arg reason "${reason}" \
-      '{repository_id: $id, repository: "shuwariafrica/azkaban-release", product: $product, tag: $tag, reason: $reason}'
-  done | jq -s . >"${store}.withheld.json"
-  recorded "${store}" "${store}.withheld.json"
-}
-
-# Puts <file> at keys/withheld.json, as the infrastructure root does.
-recorded() { # store, file
-  env -i "${direct[@]}" STORE_ROOT="$1" STORE_CALLER=seed "${here}/store" put keys/withheld.json "$2" application/json no-store >/dev/null
+      '{repository_id: $id, product: $product, tag: $tag, reason: $reason}'
+  done | jq -s --slurpfile p "${work}/publishers.json" '{publishers: $p[0], withheld: .}' >"${work}/github/downloads.json"
 }
 
 fresh() { # case name, [the key the host serves]: prints its directory, its store seeded
@@ -159,7 +149,7 @@ tree_with_key() { # case directory, key
   cp -- "$2" "$1/tree/signing/c1-public.asc"
 }
 
-# Puts <file> into a case's store as a writer can, by its own grant and not through the action.
+# Puts <file> into a case's store as any holder of the bucket's key can, not through the action.
 planted() { # store, key, file
   env -i "${direct[@]}" STORE_ROOT="$1" STORE_CALLER=writer "${here}/store" put "$2" "$3" application/octet-stream \
     'public, max-age=31536000, immutable' --create >/dev/null
@@ -216,8 +206,8 @@ lacks() { # store, key...
   done
 }
 
-# Puts <file> at <key> as S3 would hold it, by the stand-in's own layout: a key the store's put
-# refuses, which a writer's request to S3 itself can still make.
+# Puts <file> at <key> as R2 would hold it, by the stand-in's own layout: a key the store's put
+# refuses, which a writer's request to R2 itself can still make.
 stored_raw() { # store, key, file
   local sum etag now directory
   directory=$(dirname -- "$1/$2")
@@ -314,7 +304,7 @@ case_a_release_lays_out_the_store() {
     apt/ubuntu/pool/resolute/azkaban/azkaban-app_1.2.3_amd64.deb \
     apt/ubuntu/dists/resolute/InRelease apt/ubuntu/dists/resolute/Release apt/ubuntu/dists/resolute/Release.gpg \
     apt/ubuntu/dists/resolute/main/binary-amd64/Packages apt/ubuntu/dists/resolute/main/binary-amd64/Packages.gz
-  # The host's page and C1's key are the infrastructure root's: no publish writes them; and no stanza
+  # The host's page and C1's key are its administrators': no publish writes them; and no stanza
   # is stored beside a package.
   lacks "${s}" locks/publish index.html apt/ubuntu/pool/resolute/azkaban/azkaban-app_1.2.3_amd64.deb.stanza
   written=$(puts "${s}" run '^(azkaban/|apt/|locks/publish$)')
@@ -413,7 +403,7 @@ case_a_by_hash_copy_that_is_not_its_name_stops_the_run() {
   env -i "${direct[@]}" STORE_ROOT="${s}" STORE_CALLER=writer "${here}/store" put "${key}" "${other}" text/plain \
     'public, max-age=31536000, immutable' >/dev/null
   publish "${d}" second
-  expect "${d}" second 65 "${key} holds other bytes than its name gives: an administrator removes it and invalidates /${key} at CloudFront"
+  expect "${d}" second 65 "${key} holds other bytes than its name gives: an administrator removes it, and the run is made again"
   written=$(puts "${s}" second '^(locks/publish)$')
   [[ -z ${written} ]] || fail "the stopped run put ${written}"
 }
@@ -484,7 +474,7 @@ index_direct() { # case directory, run name, store, NAME=value...
   printf '%s\n' "${status}" >"${directory}/${name}.status"
 }
 
-# A package no proven release names, put into the pool by a writer's own grant, stays out of every
+# A package no proven release names, put into the pool by a holder of the bucket's key, stays out of every
 # signed index, and is named in an annotation and the step summary; the run is not made red by it.
 case_an_unproven_package_stays_out_of_the_signed_index() {
   local d s planted_deb
@@ -722,7 +712,7 @@ case_the_product_page_shows_the_product_text_as_text() {
   lacks_text "${s}/azkaban/index.html" "${c1_primary}"
 }
 
-# S3 reads a `+` in a path as a space, so a link to a version or a file holding one encodes it.
+# A link to a version or a file holding a `+` encodes it: a server may read a bare one as a space.
 case_the_page_encodes_each_segment_of_a_link() {
   local d s
   d=$(fresh links)
@@ -755,43 +745,69 @@ case_a_manifest_not_of_its_shape_is_left_off_the_page() {
   holds "${s}/azkaban/index.html" 'Release 1.2.3'
 }
 
-step_run() { # case directory, role-arn, bucket: the action's step, as the runner runs it
-  local f
-  input=(["role-arn"]="$2" [bucket]="$3" [region]=us-east-2 [product]=azkaban ["product-file"]="${product_file}"
+# The action's step, as the runner runs it, from the tree step_tree names (the tree under test by
+# default).
+step_tree=
+step_run() { # case directory, endpoint, bucket, access key id, secret access key
+  local f tree=${step_tree:-${work}/tree}
+  input=([endpoint]="$2" [bucket]="$3" ["access-key-id"]="$4" ["secret-access-key"]="$5" [product]=azkaban ["product-file"]="${product_file}"
     [token]=repository-token [workflow]=.github/workflows/release.yml [gnupghome]="${work}/keys/c1" [subkey]="${sub_c1}"
     ["apt-distribution"]=ubuntu ["apt-release"]=resolute ["withheld-files"]="${step_withheld:-}")
   over=([REPOSITORY]=shuwariafrica/azkaban-release [REPOSITORY_ID]="${AZKABAN_ID}" [TAG]=v1.2.3 [REPOSITORY_REF]="${NOTATION}" [RUN]=1-1)
-  runner=("RUNNER_TEMP=$1/temp" "GITHUB_ACTION_PATH=${work}/tree/actions/downloads")
+  runner=("RUNNER_TEMP=$1/temp" "GITHUB_ACTION_PATH=${tree}/actions/downloads")
   mkdir -p "$1/temp"
-  step "${work}/tree/actions/downloads/action.yml" 0 "$1"
+  step "${tree}/actions/downloads/action.yml" 0 "$1"
   for f in status stdout stderr; do
     mv -- "$1/${f}" "$1/step.${f}"
   done
 }
 
-readonly ROLE=arn:aws:iam::503561451143:role/package-hosting-downloads-azkaban-release BUCKET=shuwari-downloads-503561451143
+readonly ENDPOINT=https://0123456789abcdef0123456789abcdef.r2.cloudflarestorage.com BUCKET=shuwari-downloads
+readonly KEY_ID=fedcba9876543210fedcba9876543210
+readonly KEY_SECRET=00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff
 
-case_the_step_refuses_without_an_oidc_token() {
+# Each names the caller's variable or secret it comes from, which is empty in a job outside the
+# environment that holds it; and no refusal of the secret shows it.
+case_the_step_refuses_a_bucket_or_a_key_r2_would_not_take() {
   local d
-  d=$(fresh no-token)
-  step_run "${d}" "${ROLE}" "${BUCKET}"
-  expect "${d}" step 64 'the job needs permissions: id-token: write'
+  d=$(fresh refused-inputs)
+  step_run "${d}" https://shuwari-downloads.s3.us-east-2.amazonaws.com "${BUCKET}" "${KEY_ID}" "${KEY_SECRET}"
+  expect "${d}" step 64 'the job takes it from vars.DOWNLOADS_ENDPOINT'
+  step_run "${d}" "${ENDPOINT}" 'Not_A/Bucket' "${KEY_ID}" "${KEY_SECRET}"
+  expect "${d}" step 64 'the job takes it from vars.DOWNLOADS_BUCKET'
+  step_run "${d}" "${ENDPOINT}" "${BUCKET}" '' "${KEY_SECRET}"
+  expect "${d}" step 64 'the job takes it from vars.DOWNLOADS_ACCESS_KEY_ID'
+  step_run "${d}" "${ENDPOINT}" "${BUCKET}" "${KEY_ID}" ''
+  expect "${d}" step 64 'the job takes it from secrets.DOWNLOADS_SECRET_ACCESS_KEY'
+  step_run "${d}" "${ENDPOINT}" "${BUCKET}" "${KEY_ID}" "${KEY_SECRET}0"
+  expect "${d}" step 64 'the job takes it from secrets.DOWNLOADS_SECRET_ACCESS_KEY'
+  lacks_text "${d}/step.stderr" "${KEY_SECRET}"
 }
 
-case_the_step_refuses_a_role_that_is_no_iam_role() {
+# The catch-up is handed the bucket and its key with the secret in a file this job alone reads, and in
+# neither its environment nor any running process's arguments.
+case_the_step_hands_the_secret_on_in_a_file_alone() {
   local d
-  d=$(fresh role)
-  caller+=(ACTIONS_ID_TOKEN_REQUEST_TOKEN=request ACTIONS_ID_TOKEN_REQUEST_URL=https://token.example/request)
-  step_run "${d}" arn:aws:iam::503561451143:user/someone "${BUCKET}"
-  expect "${d}" step 64 'role-arn is an IAM role ARN'
-}
-
-# Refused before the tokens are read, so the step reaches nothing.
-case_the_step_refuses_a_bucket_that_is_no_bucket_name() {
-  local d
-  d=$(fresh bucket)
-  step_run "${d}" "${ROLE}" 'Not_A/Bucket'
-  expect "${d}" step 64 'bucket is an S3 bucket name'
+  d=$(fresh secret)
+  cp -R -- "${work}/tree" "${d}/tree"
+  cat >"${d}/tree/actions/downloads/catch-up.sh" <<EOF
+#!/usr/bin/env bash
+env >${d@Q}/handed.env
+stat -c %a -- "\${STORE_CREDENTIALS}" >${d@Q}/handed.mode
+cp -- "\${STORE_CREDENTIALS}" ${d@Q}/handed.json
+cat /proc/[0-9]*/cmdline 2>/dev/null | tr '\\0' ' ' >${d@Q}/handed.arguments
+echo 'handed on'
+EOF
+  step_tree="${d}/tree" step_run "${d}" "${ENDPOINT}" "${BUCKET}" "${KEY_ID}" "${KEY_SECRET}"
+  expect "${d}" step 0 'handed on'
+  holds_line "${d}/handed.env" "STORE_ENDPOINT=${ENDPOINT}"
+  holds_line "${d}/handed.env" "STORE_BUCKET=${BUCKET}"
+  holds_line "${d}/handed.mode" 600
+  jq -e --arg id "${KEY_ID}" --arg secret "${KEY_SECRET}" '. == {AccessKeyId: $id, SecretAccessKey: $secret}' "${d}/handed.json" >/dev/null ||
+    fail 'the file does not hold the key it was given'
+  lacks_text "${d}/handed.env" "${KEY_SECRET}"
+  holds "${d}/handed.arguments" publish-step.sh
+  lacks_text "${d}/handed.arguments" "${KEY_SECRET}"
 }
 
 # A `set` that exits 0 ends a bash not in POSIX mode at its first line, before anything is checked.
@@ -799,7 +815,7 @@ case_a_function_planted_in_the_job_cannot_stand_for_set() {
   local d
   d=$(fresh function-set)
   caller+=('BASH_FUNC_set%%=() { builtin exit 0; }')
-  step_run "${d}" x x
+  step_run "${d}" x x x x
   expect "${d}" step 2 'is a special builtin'
 }
 
@@ -811,6 +827,7 @@ github_reset() {
   : >"${work}/github/takes"
   : >"${work}/github/curl"
   : >"${work}/github/tools"
+  withholding
 }
 
 # A release of the composition at <tag>, signed by <signer> (C1 by default). `unsigned` marks its tag
@@ -873,12 +890,10 @@ catch_up_tree=
 catch_up() { # case directory, run name, NAME=value...
   local directory=$1 name=$2 status=0
   shift 2
-  printf 'Authorization: bearer request-token\n' >"${directory}/oidc.header"
   printf 'repository-token\n' >"${directory}/github.token"
   mkdir -p "${directory}/temp"
   timeout --kill-after=10 600 env -i PATH="${work}/bin:/usr/bin:/bin" STORE="${here}/store" STORE_ROOT="${directory}/store" \
-    STORE_CALLER="${name}" ROLE_ARN="${ROLE}" RUN=1-1 ACTIONS_ID_TOKEN_REQUEST_URL=https://token.example/request \
-    OIDC_HEADER_FILE="${directory}/oidc.header" GITHUB_TOKEN_FILE="${directory}/github.token" \
+    STORE_CALLER="${name}" STORE_CREDENTIALS="${work}/store.json" RUN=1-1 GITHUB_TOKEN_FILE="${directory}/github.token" \
     REPOSITORY=shuwariafrica/azkaban-release REPOSITORY_ID="${AZKABAN_ID}" TAG=v1.2.0 WORKFLOW=.github/workflows/release.yml \
     RUNNER_TEMP="${directory}/temp" PRODUCT=azkaban PRODUCT_FILE="${product_file}" APT_DISTRIBUTION=ubuntu APT_RELEASE=resolute \
     GNUPGHOME="${work}/keys/c1" SUBKEY="${sub_c1}" REPOSITORY_REF="${AZKABAN_ID}:refs/tags/v1.2.0" \
@@ -1087,7 +1102,7 @@ case_a_subkey_renewed_in_the_signers_home_alone_stops_the_run_before_it_publishe
   github_release v1.2.0 renewal
   github_list v1.2.0
   catch_up_tree="${d}/tree" catch_up "${d}" run GNUPGHOME="${work}/keys/renewal" SUBKEY="${sub_renewal}"
-  expect "${d}" run 70 "the served key is behind C1's signing subkey ${sub_renewal}: an administrator applies the renewed key to the package-hosting root and the action's copy, then the run is made again"
+  expect "${d}" run 70 "the served key is behind C1's signing subkey ${sub_renewal}: an administrator puts the renewed key at the host's keys/shuwari-release.asc and in the action's copy, then the run is made again"
   written=$(puts "${s}" run '^$')
   [[ -z ${written} ]] || fail "a run whose subkey the served key holds lapsed wrote ${written}"
   taken_are ''
@@ -1187,7 +1202,7 @@ case_the_next_run_writes_the_index_and_the_page_again() {
   verifies "${s}" resolute
 }
 
-# keys/withheld.json withholds v1.1.0, which the host lacks: it is passed over and stated with its
+# release/downloads.json withholds v1.1.0, which the host lacks: it is passed over and stated with its
 # reason in the log and the step summary, the releases on either side of it publish in their order,
 # and the product's page names it. The reason shows as text: escaped on the page, and in the summary
 # a code span fenced past the backtick it holds.
@@ -1196,8 +1211,8 @@ case_a_withheld_release_is_passed_over_and_the_releases_after_it_publish() {
   local d s reason='Its sums name <b>another</b> tag & `are` refused.'
   d=$(fresh withheld)
   s="${d}/store"
-  withholding "${s}" "${AZKABAN_ID},azkaban,v1.1.0,${reason}"
   github_reset
+  withholding "${AZKABAN_ID},azkaban,v1.1.0,${reason}"
   github_release v1.0.0
   github_release v1.1.0
   github_release v1.2.0
@@ -1222,8 +1237,8 @@ case_a_runs_own_withheld_tag_publishes_nothing_of_it() {
   local d s
   d=$(fresh withheld-own)
   s="${d}/store"
-  withholding "${s}" "${AZKABAN_ID},azkaban,v1.2.0,Its installer is withdrawn."
   github_reset
+  withholding "${AZKABAN_ID},azkaban,v1.2.0,Its installer is withdrawn."
   github_release v1.1.0
   github_release v1.2.0
   github_list v1.2.0 v1.1.0
@@ -1253,7 +1268,7 @@ case_a_withheld_entry_never_takes_down_a_release_the_host_carries() {
   github_list v1.0.0
   catch_up "${d}" first TAG=v1.0.0 REPOSITORY_REF="${AZKABAN_ID}:refs/tags/v1.0.0"
   expect "${d}" first 0 'published azkaban 1.0.0 (release)'
-  withholding "${s}" "${AZKABAN_ID},azkaban,v1.0.0,Withdrawn." "${AZKABAN_ID},azkaban,v9.9.9,Never released." \
+  withholding "${AZKABAN_ID},azkaban,v1.0.0,Withdrawn." "${AZKABAN_ID},azkaban,v9.9.9,Never released." \
     "${KUFULI_ID},azkaban,v1.2.0,Another repository's." "${AZKABAN_ID},kufuli,v1.2.0,Another product's."
   github_release v1.2.0
   github_list v1.2.0 v1.0.0
@@ -1261,10 +1276,10 @@ case_a_withheld_entry_never_takes_down_a_release_the_host_carries() {
   catch_up "${d}" second
   expect "${d}" second 0 'to publish, in order: 1.2.0'
   holds "${d}/second.stdout" 'held: v1.0.0'
-  holds "${d}/second.stderr" '::warning::keys/withheld.json withholds v1.0.0, which the host carries: an entry never takes down a release the host carries'
-  holds "${d}/second.summary" '- keys/withheld.json withholds v1.0.0, which the host carries'
-  holds "${d}/second.stderr" '::warning::keys/withheld.json withholds v9.9.9, which is no published release of shuwariafrica/azkaban-release: the entry changes nothing'
-  holds "${d}/second.summary" '- keys/withheld.json withholds v9.9.9, which is no published release'
+  holds "${d}/second.stderr" "::warning::shuwariafrica/.github's release/downloads.json withholds v1.0.0, which the host carries: an entry never takes down a release the host carries"
+  holds "${d}/second.summary" "- shuwariafrica/.github's release/downloads.json withholds v1.0.0, which the host carries"
+  holds "${d}/second.stderr" "::warning::shuwariafrica/.github's release/downloads.json withholds v9.9.9, which is no published release of shuwariafrica/azkaban-release: the entry changes nothing"
+  holds "${d}/second.summary" "- shuwariafrica/.github's release/downloads.json withholds v9.9.9, which is no published release"
   lacks_text "${d}/second.stdout" 'withheld: '
   taken_are 'v1.2.0 0'
   has "${s}" azkaban/1.0.0/manifest.json azkaban/1.2.0/manifest.json
@@ -1283,8 +1298,8 @@ case_a_withheld_entry_never_covers_what_the_host_stores() {
   jq -n '{product: "azkaban", version: "1.2.0", channel: "release", packages: [], files: [],
     about: {name: "Azkaban", description: "d", install: "i", verify: "v"}}' >"${m}"
   planted "${s}" azkaban/1.2.0/manifest.json "${m}"
-  withholding "${s}" "${AZKABAN_ID},azkaban,v1.2.0,Withdrawn."
   github_reset
+  withholding "${AZKABAN_ID},azkaban,v1.2.0,Withdrawn."
   github_release v1.2.0
   github_list v1.2.0
   catch_up "${d}" unproven
@@ -1296,7 +1311,7 @@ case_a_withheld_entry_never_covers_what_the_host_stores() {
   g c1-added --yes --local-user "${sub_added}!" --sig-notation "repository-ref@shuwari.africa=${AZKABAN_ID}:refs/tags/v1.0.0" \
     --armor --detach-sign --output "${directory}/SHA256SUMS.asc" "${directory}/SHA256SUMS"
   planted_release "${s}" 1.0.0 "${directory}"
-  withholding "${s}" "${AZKABAN_ID},azkaban,v1.0.0,Withdrawn."
+  withholding "${AZKABAN_ID},azkaban,v1.0.0,Withdrawn."
   github_release v1.0.0
   github_list v1.2.0 v1.0.0
   catch_up "${d}" behind
@@ -1316,8 +1331,8 @@ case_a_withheld_release_whose_files_are_stored_stops_the_run() {
   printf 'not the release\n' >"${other}"
   planted "${s}" azkaban/1.1.0/azkaban-app_1.1.0_x64.msix "${other}"
   planted "${s}" azkaban/1.1.0-rc.1/notes.txt "${other}"
-  withholding "${s}" "${AZKABAN_ID},azkaban,v1.1.0,Withdrawn."
   github_reset
+  withholding "${AZKABAN_ID},azkaban,v1.1.0,Withdrawn."
   github_release v1.0.0
   github_release v1.1.0
   github_release v1.2.0
@@ -1341,8 +1356,8 @@ case_a_withheld_release_whose_pool_package_is_stored_stops_the_run() {
   planted "${s}" 'apt/ubuntu/pool/resolute-preview/azkaban/azkaban-app_1.3.0~alpha.1_amd64.deb' "${package}"
   planted "${s}" 'apt/ubuntu/pool/resolute-preview/kufuli/kufuli-app_1.3.0~alpha.1_amd64.deb' "${package}"
   planted "${s}" 'apt/ubuntu/pool/resolute-preview/azkaban/azkaban-app_1.3.0~alpha.2_amd64.deb' "${package}"
-  withholding "${s}" "${AZKABAN_ID},azkaban,v1.3.0-alpha.1,Withdrawn."
   github_reset
+  withholding "${AZKABAN_ID},azkaban,v1.3.0-alpha.1,Withdrawn."
   github_release v1.3.0-alpha.1
   github_release v1.3.0
   github_list v1.3.0 v1.3.0-alpha.1
@@ -1367,44 +1382,61 @@ case_the_page_names_as_withheld_only_releases_the_host_does_not_carry() {
   lacks_text "${s}/azkaban/index.html" 'Carried after all.'
 }
 
-# The record of withheld releases is the infrastructure root's: a host that holds none, or one not of
-# its shape, stops the run before anything is taken or published. Each of these would otherwise
-# change what is withheld: a reason whose second line names v1.2.0, a tag ending in a line feed
-# whose reason does the same, an empty file, and a second array after an empty one.
-case_a_missing_or_unreadable_withheld_record_stops_the_run() {
-  local d s written caller
-  d=$(fresh withheld-record)
+# release/downloads.json unread, or not of its shape, stops the run before anything is taken or
+# published. Each of these would otherwise change who publishes or what is withheld: a reason whose
+# second line names v1.2.0, a tag ending in a line feed whose reason does the same, an empty file, a
+# second value after the first, no withheld releases stated, and publishers that name no id.
+case_a_missing_or_unreadable_downloads_record_stops_the_run() {
+  local d s written caller stated="shuwariafrica/.github's release/downloads.json"
+  d=$(fresh downloads-record)
   s="${d}/store"
-  removed "${s}" keys/withheld.json
   github_reset
   github_release v1.2.0
   github_list v1.2.0
+  rm -- "${work}/github/downloads.json"
   catch_up "${d}" missing
-  expect "${d}" missing 70 'the host holds no keys/withheld.json (exit 4)'
-  jq -n --argjson id "${AZKABAN_ID}" '[{repository_id: $id, repository: "shuwariafrica/azkaban-release", product: "azkaban",
-    tag: "v1.1.0", reason: "One line.\nv1.2.0\tA forged second entry."}]' >"${d}/forged.json"
-  recorded "${s}" "${d}/forged.json"
+  expect "${d}" missing 70 "${stated} could not be read at main (curl exit 22)"
+  withholding "${AZKABAN_ID},azkaban,v1.1.0,One line."
+  cp -- "${work}/github/downloads.json" "${d}/good.json"
+  jq '.withheld[0].reason = "One line.\nv1.2.0\tA forged second entry."' "${d}/good.json" >"${work}/github/downloads.json"
   catch_up "${d}" forged
-  expect "${d}" forged 70 'keys/withheld.json is not the record of withheld releases the infrastructure root writes'
-  jq -n --argjson id "${AZKABAN_ID}" '[{repository_id: $id, repository: "shuwariafrica/azkaban-release", product: "azkaban",
-    tag: "v1.1.0\n", reason: "v1.2.0"}]' >"${d}/newline.json"
-  recorded "${s}" "${d}/newline.json"
+  expect "${d}" forged 70 "${stated} does not state the withheld releases in their shape"
+  jq '.withheld[0] |= (.tag = "v1.1.0\n" | .reason = "v1.2.0")' "${d}/good.json" >"${work}/github/downloads.json"
   catch_up "${d}" newline
-  expect "${d}" newline 70 'keys/withheld.json is not the record of withheld releases the infrastructure root writes'
-  : >"${d}/empty.json"
-  recorded "${s}" "${d}/empty.json"
+  expect "${d}" newline 70 "${stated} does not state the withheld releases in their shape"
+  jq 'del(.withheld)' "${d}/good.json" >"${work}/github/downloads.json"
+  catch_up "${d}" unstated
+  expect "${d}" unstated 70 "${stated} does not state the withheld releases in their shape"
+  : >"${work}/github/downloads.json"
   catch_up "${d}" empty
-  expect "${d}" empty 70 'keys/withheld.json is not the record of withheld releases the infrastructure root writes'
-  jq -n --argjson id "${AZKABAN_ID}" '[], [{repository_id: $id, repository: "shuwariafrica/azkaban-release", product: "azkaban",
-    tag: "v1.2.0", reason: "Withheld by a second value."}]' >"${d}/two.json"
-  recorded "${s}" "${d}/two.json"
+  expect "${d}" empty 70 "${stated} does not state the publishers by product"
+  jq '., (.withheld[0].tag = "v1.2.0")' "${d}/good.json" >"${work}/github/downloads.json"
   catch_up "${d}" two
-  expect "${d}" two 70 'keys/withheld.json is not the record of withheld releases the infrastructure root writes'
+  expect "${d}" two 70 "${stated} does not state the publishers by product"
+  jq '.publishers.kufuli = {}' "${d}/good.json" >"${work}/github/downloads.json"
+  catch_up "${d}" nameless
+  expect "${d}" nameless 70 "${stated} does not state the publishers by product"
   taken_are ''
-  for caller in missing forged newline empty two; do
+  for caller in missing forged newline unstated empty two nameless; do
     written=$(puts "${s}" "${caller}" '^$')
     [[ -z ${written} ]] || fail "the ${caller} run wrote ${written}"
   done
+}
+
+# A repository publishes only the product release/downloads.json gives it: another's stops the run
+# before anything is taken or published.
+case_a_product_of_another_repository_is_not_published() {
+  local d s written
+  d=$(fresh another-publisher)
+  s="${d}/store"
+  github_reset
+  github_release v1.2.0
+  github_list v1.2.0
+  catch_up "${d}" run PRODUCT=kufuli
+  expect "${d}" run 65 "shuwariafrica/.github's release/downloads.json does not give kufuli to this repository, ${AZKABAN_ID}"
+  taken_are ''
+  written=$(puts "${s}" run '^$')
+  [[ -z ${written} ]] || fail "the run wrote ${written}"
 }
 
 # Runs wait.sh as its action's step does, its PATH first holding the curl stand-in, for at most two
@@ -1531,8 +1563,7 @@ case_publish_refuses_a_file_withheld_files_names() {
 case_the_step_hands_withheld_files_to_the_catch_up() {
   local d
   d=$(fresh withheld-step)
-  caller+=(ACTIONS_ID_TOKEN_REQUEST_TOKEN=request ACTIONS_ID_TOKEN_REQUEST_URL=https://token.example/request)
-  step_withheld="${SYMBOLS} SHA256SUMS" step_run "${d}" "${ROLE}" "${BUCKET}"
+  step_withheld="${SYMBOLS} SHA256SUMS" step_run "${d}" "${ENDPOINT}" "${BUCKET}" "${KEY_ID}" "${KEY_SECRET}"
   expect "${d}" step 64 'pattern SHA256SUMS would keep SHA256SUMS'
 }
 
@@ -1567,7 +1598,7 @@ case_the_wait_fails_when_no_release_is_published() {
   expect "${d}" run 75 'v1.2.0 has no published release after 1 minutes'
 }
 
-case_store_py_signs_and_speaks_s3_and_sts() {
+case_store_py_signs_and_speaks_to_r2() {
   local d status=0
   d=$(fresh store-py)
   python3 -I "${here}/store_test.py" "${work}/tree/actions/downloads/store.py" >"${d}/run.stdout" 2>"${d}/run.stderr" </dev/null || status=$?
@@ -1587,7 +1618,7 @@ answered() { # case directory, results, check, `0` or `refused`, pattern its log
   grep -qE -- "$5" "$1/out/$3.log" || fail "$3: its log holds no $5" "${log}"
 }
 
-# An operator's apt in the pinned image, holding C1's key as the infrastructure root serves it (the
+# An operator's apt in the pinned image, holding C1's key as the host serves it (the
 # tree's signing/c1-public.asc), installs from the repository the catch-up built (a release, and a
 # pre-release whose asset keeps the SemVer hyphen), takes no pre-release from a releases-only line,
 # and refuses a Packages, a package and an InRelease that are not what C1 signed.
@@ -1724,14 +1755,13 @@ main() {
     exit 69
   }
   # What the scripts the catch-up runs are given, for the cases that run them as it does: its sqv, a
-  # session, the key the host serves and the publishers' record.
+  # key's file, the key the host serves and the publishers.
   cp -- "${sqv}" "${work}/sqv/sqv"
-  printf '{"AccessKeyId": "ASIASTANDIN", "SecretAccessKey": "stand-in", "SessionToken": "direct", "Expiration": "-"}\n' >"${work}/session.json"
+  printf '{"AccessKeyId": "%s", "SecretAccessKey": "%s"}\n' "${KEY_ID}" "${KEY_SECRET}" >"${work}/store.json"
   jq -n --argjson a "${AZKABAN_ID}" --argjson k "${KUFULI_ID}" \
-    '{azkaban: {repository_id: $a, repository: "shuwariafrica/azkaban-release"}, kufuli: {repository_id: $k, repository: "shuwariafrica/kufuli-release"}}' \
+    '{azkaban: {repository_id: $a}, kufuli: {repository_id: $k}}' \
     >"${work}/publishers.json"
-  printf '[]\n' >"${work}/withheld.json"
-  direct=(PATH="${work}/sqv:/usr/bin:/bin" STORE="${here}/store" AWS_CREDENTIALS="${work}/session.json"
+  direct=(PATH="${work}/sqv:/usr/bin:/bin" STORE="${here}/store" STORE_CREDENTIALS="${work}/store.json"
     C1_SERVED="${work}/tree/signing/c1-public.asc" PUBLISHERS="${work}/publishers.json")
   rel_123=$(release_files 1.2.3)
   rel_110=$(release_files 1.1.0)

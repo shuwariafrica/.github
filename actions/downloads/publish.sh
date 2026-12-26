@@ -15,8 +15,8 @@
 # names a file, a release's publish adds its packages' keys to it, and a refresh holds both indexes
 # to every key it holds: the packages the run published. Where WITHHELD names catch-up.sh's list of
 # the releases it passed over as withheld, the product's page states them (page.py).
-# The host's own page, index.html, and C1's key at keys/ are the infrastructure root's, which no
-# publish writes. All of it is written while this publish holds the host's lock (lock.sh), so one
+# The host's own page, index.html, and C1's key at keys/ are its administrators', which no publish
+# writes. All of it is written while this publish holds the host's lock (lock.sh), so one
 # publish at a time, across every publishing repository, writes the shared indexes.
 # Usage: publish.sh [--refresh]
 # Environment: STORE; PRODUCT, APT_DISTRIBUTION, APT_RELEASE; GNUPGHOME and SUBKEY (release-key's
@@ -34,7 +34,7 @@ unset CDPATH
   exit 64
 }
 
-# Paths of the host's own beside its products', which the infrastructure's catalogue refuses too.
+# Paths of the host's own beside its products'.
 readonly LAYOUT_NAMES=' apt dists pool keys locks by-hash index.html '
 
 listed() { # text: its non-blank lines, one a line
@@ -47,8 +47,7 @@ validate_host() {
     refuse 64 'product is lower-case letters, digits and hyphens, and none of%s: [%s]' "${LAYOUT_NAMES% }" "${PRODUCT}"
   [[ ${APT_DISTRIBUTION} =~ ^[a-z][a-z0-9-]*$ && ${APT_RELEASE} =~ ^[a-z][a-z0-9-]*$ ]] ||
     refuse 64 'apt-distribution and apt-release are lower-case names: [%s] [%s]' "${APT_DISTRIBUTION}" "${APT_RELEASE}"
-  # The writer's grant and its flat pool rule tell an index from a package by these words in the
-  # path: a suite named pool, for one, would have its own indexes refused as deeper pool keys.
+  # An index is told from a package, and either from a product, by these words' places in a key.
   [[ ${LAYOUT_NAMES} != *" ${APT_DISTRIBUTION} "* && ${LAYOUT_NAMES} != *" ${APT_RELEASE} "* ]] ||
     refuse 64 'apt-distribution and apt-release are none of%s: [%s] [%s]' "${LAYOUT_NAMES% }" "${APT_DISTRIBUTION}" "${APT_RELEASE}"
   [[ -n ${GNUPGHOME} && -n ${SUBKEY} ]] || refuse 64 'gnupghome and subkey, from release-key, sign the index'

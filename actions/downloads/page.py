@@ -167,7 +167,7 @@ def e(text):
 
 
 def href(*segments):
-    """A path on the host, each segment percent-encoded: S3 reads a `+` in a path as a space."""
+    """A path on the host, each segment percent-encoded, a `+` among them."""
     return "/" + "/".join(urllib.parse.quote(s, safe="") for s in segments)
 
 

@@ -14,8 +14,9 @@
 #     expired before it signed, the run says the served key is behind C1's instead.
 #   - Another release whose tag names no SemVer version is warned of and passed over, since no path
 #     on the host can hold it; a draft is never one.
-#   - A release whose exact tag keys/withheld.json names for this repository and product, the
-#     record the infrastructure root alone writes and this run reads from the bucket, is passed over
+#   - release/downloads.json, on the main of shuwariafrica/.github, gives the product to this
+#     repository, or the run is refused.
+#   - A release whose exact tag that file withholds for this repository and product is passed over
 #     where the host stores nothing of it, and stated with its reason in the log, the step summary
 #     and the product's page; the releases after it publish. An entry never covers what the host
 #     stores: a held release stays carried, with a warning; stored paths that do not prove stop the
@@ -34,19 +35,19 @@
 #     their attestation, and off the host and the release's manifest. A pattern that matches no
 #     file of a release the run publishes refuses that release before anything of it is written.
 # The first release that fails a proof or its publish stops the run red, and none after it is
-# published: the host never skips a release. Each publish runs under a role session of its own. Every
-# index the run writes lists each package it published to that index's suite, or the run is red.
-# Environment: STORE and its variables; ROLE_ARN, RUN, ACTIONS_ID_TOKEN_REQUEST_URL and
-# OIDC_HEADER_FILE (the header that asks for the job's OIDC token); GITHUB_TOKEN_FILE (a token that
-# reads this repository's contents and attestations); REPOSITORY (<owner>/<name>), REPOSITORY_ID,
+# published: the host never skips a release. Every index the run writes lists each package it
+# published to that index's suite, or the run is red.
+# Environment: STORE and its variables; RUN; GITHUB_TOKEN_FILE (a token that reads this repository's
+# contents and attestations); REPOSITORY (<owner>/<name>), REPOSITORY_ID,
 # TAG (the run's own); WORKFLOW; RUNNER_TEMP; WITHHELD_FILES (withheld-files' text, optional); and
 # publish.sh's PRODUCT, PRODUCT_FILE, APT_DISTRIBUTION, APT_RELEASE, GNUPGHOME, SUBKEY and REPOSITORY_REF.
 # Exit 64 for a run whose tag is no SemVer version, a withheld-files pattern refused, or one that
-# matches no file of a release to publish; 65 for a release that fails a proof, a held path
-# that does not prove, or a withheld release the host stores paths of; 66 when the run's own tag has no published release; 70 when the host
+# matches no file of a release to publish; 65 for a product release/downloads.json does not give this
+# repository, a release that fails a proof, a held path that does not prove, or a withheld release the
+# host stores paths of; 66 when the run's own tag has no published release; 70 when the host
 # serves another C1 key than this action's, one in which this run's subkey is not live, or one that
-# cannot verify a held release, or holds no readable keys/withheld.json; take.sh's and publish.sh's
-# codes pass through for the release that stopped the run.
+# cannot verify a held release, or when release/downloads.json cannot be read or is not of its shape;
+# take.sh's and publish.sh's codes pass through for the release that stopped the run.
 # shellcheck disable=SC2154 # the variables above are publish-step.sh's
 set -euo pipefail
 shopt -s inherit_errexit
@@ -57,6 +58,8 @@ unset CDPATH
 }
 
 readonly API=https://api.github.com
+# Where the organisation states which repository publishes each product and what the host withholds.
+readonly STATED="shuwariafrica/.github's release/downloads.json"
 
 # Whether <subkey> is a live signing subkey in <key>: listed, able to sign, neither expired, revoked,
 # invalid nor disabled, under a primary that is live too (gpg's colon listing: field 2 the validity,
@@ -91,20 +94,35 @@ published() {
   done
 }
 
-# This repository's and product's entries of keys/withheld.json, `<tag>\t<reason>` a line. A record
-# not of the shape the infrastructure root writes, one JSON array, each tag v and SemVer characters
-# and each reason free of line breaks and control characters, fails jq, since no line may carry a
-# second entry: an empty file or a second value fails the count, and the tag's anchors are \A and
+# Reads release/downloads.json at main into <out>. Called in a condition, so curl's status is
+# returned.
+stated() { # out
+  curl --fail-with-body --silent --show-error --retry 4 --header @"${WORK}/github.header" \
+    --header 'Accept: application/vnd.github.raw' --output "$1" \
+    "${API}/repos/shuwariafrica/.github/contents/release/downloads.json?ref=main"
+}
+
+# The record's `publishers`, by product, each naming its repository by id. A record that is not one
+# JSON object holding them so fails jq.
+publishers() { # record
+  jq -s 'if length == 1 and (.[0] | type == "object") and (.[0].publishers | type == "object" and all(.[];
+      type == "object" and (.repository_id | type) == "number"))
+    then .[0].publishers else error("not the publishers by product") end' "$1"
+}
+
+# This repository's and product's entries of the record's `withheld`, `<tag>\t<reason>` a line. An
+# array not of its shape, each tag v and SemVer characters and each reason free of line breaks and
+# control characters, fails jq, since no line may carry a second entry; the tag's anchors are \A and
 # \z, since jq's `$` also matches before a final line feed.
 own_withheld() { # record
-  jq -r -s --argjson id "${REPOSITORY_ID}" --arg product "${PRODUCT}" '
-    if length == 1 and (.[0] | type == "array") and (.[0] | all(.[];
+  jq -r --argjson id "${REPOSITORY_ID}" --arg product "${PRODUCT}" '
+    .withheld | if type == "array" and all(.[];
       type == "object" and (.repository_id | type) == "number" and (.product | type) == "string"
       and (.tag | type) == "string" and (.tag | test("\\Av[0-9A-Za-z.+-]+\\z"))
       and (.reason | type) == "string"
-      and (.reason | explode | all(. >= 32 and (. < 127 or . > 159) and . != 8232 and . != 8233))))
-    then .[0][] | select(.repository_id == $id and .product == $product) | "\(.tag)\t\(.reason)"
-    else error("not the record of withheld releases") end' "$1"
+      and (.reason | explode | all(. >= 32 and (. < 127 or . > 159) and . != 8232 and . != 8233)))
+    then .[] | select(.repository_id == $id and .product == $product) | "\(.tag)\t\(.reason)"
+    else error("not the withheld releases") end' "$1"
 }
 
 # What the host stores of <version>, one key a line: every key under <product>/<version>/, and this
@@ -153,28 +171,6 @@ withhold() { # tag, reason
     printf -- '- %s is withheld; this host does not carry it: %s\n' "$1" "${span}" >>"${GITHUB_STEP_SUMMARY}"
   fi
   jq -nc --arg tag "$1" --arg reason "$2" '{tag: $tag, reason: $reason}' >>"${WORK}/withheld.lines"
-}
-
-# A role session of its own for each use, so no publish outlives its credentials; the store reads
-# it from AWS_CREDENTIALS. Called in a condition, where -e stops nothing, so each command's status is
-# returned.
-session() { # session number
-  local credentials="${WORK}/session-$1.json"
-  curl --fail-with-body --silent --show-error --get --header @"${OIDC_HEADER_FILE}" \
-    --data-urlencode audience=sts.amazonaws.com "${ACTIONS_ID_TOKEN_REQUEST_URL}" >"${WORK}/oidc.json" || return
-  jq --exit-status --join-output .value "${WORK}/oidc.json" >"${WORK}/oidc" || return
-  "${STORE}" assume "${ROLE_ARN}" "downloads-${RUN}-$1" "${WORK}/oidc" "${credentials}" || return
-  rm -f -- "${WORK}/oidc" "${WORK}/oidc.json"
-  "${TAKE_ROOT}/../key-vault/mask.sh" "${credentials}" || return
-  export AWS_CREDENTIALS="${credentials}"
-}
-
-# A session, or the run ends with its status.
-new_session() { # number
-  local status=0
-  # shellcheck disable=SC2310 # session returns each command's status
-  session "$1" || status=$?
-  ((status == 0)) || exit "${status}"
 }
 
 # release-take's take.sh, under env -i with the pins its own step gives, into a new workspace; the
@@ -249,7 +245,7 @@ publish() { # tag, release directory
 }
 
 main() {
-  local self listed line tag version flag status order placed number=0 pins token id why live entries reason stored
+  local self listed line tag version flag status order placed pins token id why live entries reason stored
   local -a tags=() missing=()
   local -A flags=() pin=() withheld=()
   self=$(realpath -- "${BASH_SOURCE[0]}")
@@ -257,7 +253,7 @@ main() {
   # shellcheck source=actions/downloads/lib.sh
   . "${HERE}/lib.sh"
   TAKE_ROOT=$(cd -- "${HERE}/../release-take" && pwd)
-  : "${STORE:?}" "${ROLE_ARN:?}" "${RUN:?}" "${ACTIONS_ID_TOKEN_REQUEST_URL:?}" "${OIDC_HEADER_FILE:?}" "${GITHUB_TOKEN_FILE:?}"
+  : "${STORE:?}" "${RUN:?}" "${GITHUB_TOKEN_FILE:?}"
   : "${REPOSITORY:?}" "${REPOSITORY_ID:?}" "${TAG:?}" "${WORKFLOW:?}" "${RUNNER_TEMP:?}" "${PRODUCT:?}" "${SUBKEY:?}"
   for tool in curl jq python3 dpkg-deb cmp gpg gpgconf awk date; do
     command -v "${tool}" >/dev/null 2>&1 || refuse 69 '%s not found' "${tool}"
@@ -282,8 +278,6 @@ main() {
   "${TAKE_ROOT}/tools.sh" "${WORK}/tools" "${pin[TAKE_GH_URL]}" "${pin[TAKE_GH_SHA256]}" "${pin[TAKE_SQV_URL]}" "${pin[TAKE_SQV_SHA256]}" >&2
   export PATH="${WORK}/tools:${PATH}"
 
-  number=$((number + 1))
-  new_session "${number}"
   # The key operators are served, which must be this action's: every signature is held to it.
   status=0
   "${STORE}" get keys/shuwari-release.asc "${WORK}/served.asc" || status=$?
@@ -291,23 +285,21 @@ main() {
   cmp -s -- "${WORK}/served.asc" "${HERE}/../../signing/c1-public.asc" ||
     refuse 70 'the host serves another key at keys/shuwari-release.asc than this action'"'"'s signing/c1-public.asc'
   status=0
-  "${STORE}" get keys/publishers.json "${WORK}/publishers.json" || status=$?
-  ((status == 0)) || refuse 70 'the host holds no keys/publishers.json (exit %s)' "${status}"
-  id=$(jq -r --arg p "${PRODUCT}" '.[$p].repository_id // empty' "${WORK}/publishers.json")
-  [[ ${id} == "${REPOSITORY_ID}" ]] || refuse 65 'keys/publishers.json does not give %s to this repository, %s' "${PRODUCT}" "${REPOSITORY_ID}"
-  status=0
-  "${STORE}" get keys/withheld.json "${WORK}/withheld.json" || status=$?
-  ((status == 0)) || refuse 70 'the host holds no keys/withheld.json (exit %s)' "${status}"
-  status=0
+  # shellcheck disable=SC2310 # it returns curl's status
+  stated "${WORK}/downloads.json" || status=$?
+  ((status == 0)) || refuse 70 '%s could not be read at main (curl exit %s)' "${STATED}" "${status}"
   # shellcheck disable=SC2310 # it returns jq's status
-  entries=$(own_withheld "${WORK}/withheld.json") || status=$?
-  ((status == 0)) || refuse 70 'keys/withheld.json is not the record of withheld releases the infrastructure root writes'
+  publishers "${WORK}/downloads.json" >"${WORK}/publishers.json" || refuse 70 '%s does not state the publishers by product' "${STATED}"
+  id=$(jq -r --arg p "${PRODUCT}" '.[$p].repository_id // empty' "${WORK}/publishers.json")
+  [[ ${id} == "${REPOSITORY_ID}" ]] || refuse 65 '%s does not give %s to this repository, %s' "${STATED}" "${PRODUCT}" "${REPOSITORY_ID}"
+  # shellcheck disable=SC2310 # it returns jq's status
+  entries=$(own_withheld "${WORK}/downloads.json") || refuse 70 '%s does not state the withheld releases in their shape' "${STATED}"
   while IFS=$'\t' read -r tag reason; do
     [[ -z ${tag} ]] || withheld[${tag}]=${reason}
   done <<<"${entries}"
   live=$(live_subkey "${WORK}/served.asc" "${SUBKEY}")
   [[ ${live} == yes ]] ||
-    refuse 70 'the served key is behind C1'"'"'s signing subkey %s: an administrator applies the renewed key to the package-hosting root and the action'"'"'s copy, then the run is made again' "${SUBKEY}"
+    refuse 70 'the served key is behind C1'"'"'s signing subkey %s: an administrator puts the renewed key at the host'"'"'s keys/shuwari-release.asc and in the action'"'"'s copy, then the run is made again' "${SUBKEY}"
   # Each publish adds its packages' keys here, and the closing refresh holds both suites' indexes to
   # them.
   : >"${WORK}/published-packages"
@@ -327,7 +319,7 @@ main() {
   listed=$(printf '%s\n' "${!withheld[@]}" | sort)
   while IFS= read -r tag; do
     [[ -z ${tag} || -n ${flags[${tag}]+set} ]] ||
-      warned 'keys/withheld.json withholds %s, which is no published release of %s: the entry changes nothing' "${tag}" "${REPOSITORY}"
+      warned '%s withholds %s, which is no published release of %s: the entry changes nothing' "${STATED}" "${tag}" "${REPOSITORY}"
   done <<<"${listed}"
   : >"${WORK}/withheld.lines"
   for tag in "${tags[@]}"; do
@@ -342,7 +334,7 @@ main() {
       0)
         printf 'held: %s\n' "${tag}"
         [[ -z ${withheld[${tag}]+set} ]] ||
-          warned 'keys/withheld.json withholds %s, which the host carries: an entry never takes down a release the host carries' "${tag}"
+          warned '%s withholds %s, which the host carries: an entry never takes down a release the host carries' "${STATED}" "${tag}"
         ;;
       4)
         if [[ -n ${withheld[${tag}]+set} ]]; then
@@ -367,7 +359,7 @@ main() {
         ;;
       67)
         why=$(tail -n 1 "${WORK}/prove.err")
-        printf '::error::%s/%s/ fails its proof because the key the host serves is behind C1'"'"'s (%s): an administrator applies C1'"'"'s renewed key to the package-hosting root and the action'"'"'s copy, then the run is made again\n' \
+        printf '::error::%s/%s/ fails its proof because the key the host serves is behind C1'"'"'s (%s): an administrator puts C1'"'"'s renewed key at the host'"'"'s keys/shuwari-release.asc and in the action'"'"'s copy, then the run is made again\n' \
           "${PRODUCT}" "${version}" "${why}" >&2
         exit 70
         ;;
@@ -401,8 +393,6 @@ main() {
       printf '::error::v%s failed a proof (exit %s); it and every release after it stay off the host\n' "${version}" "${status}" >&2
       exit "${status}"
     fi
-    number=$((number + 1))
-    new_session "${number}"
     status=0
     # shellcheck disable=SC2310 # publish returns each command's status
     publish "v${version}" "${placed}" || status=$?
@@ -411,8 +401,6 @@ main() {
       exit "${status}"
     fi
   done
-  number=$((number + 1))
-  new_session "${number}"
   "${HERE}/publish.sh" --refresh
 }
 
