@@ -2,11 +2,10 @@
 # Targets: GitHub's Ubuntu runners and the workstation's bash 5.3. Runs a command while this publish
 # holds the download host's one lock, locks/publish, so that one publish at a time, across every
 # publishing repository, writes the shared indexes and the page.
-# The lock is taken by a put that S3 makes only where no object is (If-None-Match: *); of concurrent
-# takers the first to finish wins and the others get 412 (the S3 User Guide's "Conditional write
-# behavior"). The lock's body carries a token of this take's own, its run and attempt and a random
+# The lock is taken by a put that R2 makes only where no object is (If-None-Match: *); of concurrent
+# takers one wins and the others get 412 (R2's "Consistency model", Conditional writes). The lock's body carries a token of this take's own, its run and attempt and a random
 # part, so a 412 met by the store's resend of a put that had taken effect is read as this take's.
-# A hold is the fixed LEASE from the lock's Last-Modified, measured against the Date S3 answers
+# A hold is the fixed LEASE from the lock's Last-Modified, measured against the Date R2 answers
 # with, so neither a runner's clock nor what a holder writes in the body decides it: a lock older
 # than LEASE is a dead job's, and is taken over by a put on its ETag (If-Match), which a second
 # taker loses with 412. The command is stopped before its lease ends, and the lock is removed by a
@@ -25,7 +24,7 @@ unset CDPATH
 
 readonly KEY=locks/publish
 # A publish's work ends at BOUND, inside its LEASE; a publish waits WAIT for the lock, polling every
-# POLL. Waiting and working both fit the one-hour role session.
+# POLL.
 readonly LEASE=1800 BOUND=1500 WAIT=1800 POLL=15
 
 # Prints the ETag this publish holds the lock under.

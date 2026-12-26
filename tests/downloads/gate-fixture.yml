@@ -1,5 +1,5 @@
-# The publishing workflow a release-taking repository adds as .github/workflows/downloads.yml, the
-# file its download host role's trust names, and the release gate's fixture: placed so in a scratch
+# The publishing workflow a release-taking repository adds as .github/workflows/downloads.yml, and the
+# release gate's fixture: placed so in a scratch
 # repository, DOWNLOADS_COMMIT replaced by the commit of `.github` under test, and read by the gate's
 # check-inputs at a release tag. The release run itself is untouched: this runs beside it at the
 # same tag's push, waits, outside any environment, until the release is published, and then puts
@@ -42,7 +42,7 @@ jobs:
     permissions:
       contents: read
       attestations: read # release-take holds each release's files to their attestations
-      id-token: write # C1's subkey through the environment's federated identity, and the download host's role
+      id-token: write # C1's subkey through the environment's federated identity
     defaults:
       run:
         shell: /usr/bin/env -u GITHUB_ENV -u GITHUB_PATH -u GITHUB_ARTIFACTS /usr/bin/bash --noprofile --norc -euo pipefail -O inherit_errexit {0}
@@ -64,9 +64,10 @@ jobs:
       - name: Put every release the host lacks onto it, in order
         uses: shuwariafrica/.github/actions/downloads@DOWNLOADS_COMMIT
         with:
-          role-arn: ${{ vars.DOWNLOADS_ROLE_ARN }}
+          endpoint: ${{ vars.DOWNLOADS_ENDPOINT }}
           bucket: ${{ vars.DOWNLOADS_BUCKET }}
-          region: ${{ vars.DOWNLOADS_REGION }}
+          access-key-id: ${{ vars.DOWNLOADS_ACCESS_KEY_ID }}
+          secret-access-key: ${{ secrets.DOWNLOADS_SECRET_ACCESS_KEY }}
           product: azkaban
           product-file: downloads.txt
           token: ${{ github.token }}

@@ -3,7 +3,7 @@
 # (store.py, or a test's stand-in with the same commands and exit codes).
 
 # Each object's caching, set at its upload: a path written once is cached for a year, and one every
-# publish replaces for a minute, so no CloudFront invalidation is ever needed.
+# publish replaces for a minute, so no cache need ever be purged.
 readonly ONCE='public, max-age=31536000, immutable'
 # shellcheck disable=SC2034 # the sourcing scripts' own
 readonly REPLACED='public, max-age=60'

@@ -1,6 +1,6 @@
 #!/usr/bin/env -S python3 -I
-"""The downloads action's one store interface: the objects of the download host's bucket, over
-HTTPS under Signature Version 4, and the role session STS issues for the job's OIDC token.
+"""The downloads action's one store interface: the objects of the download host's bucket on
+Cloudflare R2, through R2's S3 API, over HTTPS under Signature Version 4.
 
   store.py get <key> <out>
   store.py read <key> <etag> <offset> <length> <out>
@@ -8,7 +8,7 @@ HTTPS under Signature Version 4, and the role session STS issues for the job's O
       <etag> (If-Match), so from the object head gave
   store.py head <key>
       prints {"etag", "sha256", "size", "last_modified", "date"}: the hex SHA-256 the object was
-      put with (null for one put without it), its length, and S3's own times as epoch seconds
+      put with (null for one put without it), its length, and R2's own times as epoch seconds
   store.py list <prefix>
       prints every key under <prefix>, one a line; a key holding a character no key the store reads
       holds is printed percent-encoded, so it stays one line, which no command takes
@@ -16,12 +16,11 @@ HTTPS under Signature Version 4, and the role session STS issues for the job's O
       prints the new ETag; --create puts only where no object is (If-None-Match: *), --replace
       only over the object of that ETag (If-Match)
   store.py delete <key> --if-match <etag>
-  store.py assume <role arn> <session name> <token file> <credentials out>
 
-Environment: STORE_BUCKET, STORE_REGION and STORE_OWNER (the account that must own the bucket),
-and AWS_CREDENTIALS, the file `assume` writes; `assume` reads STORE_REGION alone.
-Exit: 0 done; 3 its condition failed (412); 4 no such key (404); 5 a write kept conflicting (409);
-64 usage; 70 any other refusal, S3's or STS's code and message on stderr.
+Environment: STORE_ENDPOINT (https://<account>.r2.cloudflarestorage.com), STORE_BUCKET, and
+STORE_CREDENTIALS, a JSON file holding the key's AccessKeyId and SecretAccessKey.
+Exit: 0 done; 3 its condition failed (412); 4 no such key (404); 64 usage; 70 any other refusal,
+R2's code and message on stderr.
 """
 
 import base64
@@ -41,15 +40,16 @@ import urllib.request
 import xml.etree.ElementTree as ET
 
 S3_NS = "{http://s3.amazonaws.com/doc/2006-03-01/}"
-STS_NS = "{https://sts.amazonaws.com/doc/2011-06-15/}"
+# The region R2's S3 API is signed for, whatever location a bucket has.
+REGION = "auto"
 EMPTY_SHA256 = hashlib.sha256(b"").hexdigest()
-# What the action writes: no empty, `.` or `..` segment, and nothing S3 or a URL would read twice.
+# What the action writes: no empty, `.` or `..` segment, and nothing R2 or a URL would read twice.
 KEY = re.compile(r"^(?!.*//)(?!/)(?!.*/$)[A-Za-z0-9._+~-]+(/[A-Za-z0-9._+~-]+)*$")
 RETRIED = {429, 500, 502, 503, 504}
 ATTEMPTS = 5
 CHUNK = 1 << 20
 # Bounds the connection and each read of an answer: a request that stalls longer is one more failed
-# attempt, so no call holds the job, its session or the lock past ATTEMPTS of these.
+# attempt, so no call holds the job or the lock past ATTEMPTS of these.
 TIMEOUT = 30
 
 
@@ -93,13 +93,12 @@ def file_digests(path):
 
 
 class Bucket:
-    """One bucket, reached at <base> (https://<bucket>.s3.<region>.amazonaws.com) as <owner>'s."""
+    """The bucket <name> of the account <endpoint> names, addressed by path: <endpoint>/<name>/<key>."""
 
-    def __init__(self, base, region, owner, credentials, clock=None, sleep=time.sleep, timeout=TIMEOUT):
-        self.base = base.rstrip("/")
-        self.host = urllib.parse.urlsplit(self.base).netloc
-        self.region = region
-        self.owner = owner
+    def __init__(self, endpoint, name, credentials, clock=None, sleep=time.sleep, timeout=TIMEOUT):
+        self.endpoint = endpoint
+        self.host = urllib.parse.urlsplit(endpoint).netloc
+        self.name = name
         self.credentials = credentials
         self.clock = clock or (lambda: datetime.datetime.now(datetime.timezone.utc))
         self.sleep = sleep
@@ -107,7 +106,7 @@ class Bucket:
         self.opener = opener()
 
     def signed(self, method, key, params=(), headers=None, payload=EMPTY_SHA256, body=None):
-        path = "/" + urllib.parse.quote(key, safe="/~")
+        path = f"/{self.name}/" + urllib.parse.quote(key, safe="/~")
         query = canonical_query(params)
         amz_date = self.clock().strftime("%Y%m%dT%H%M%SZ")
         h = {k.lower(): v for k, v in (headers or {}).items()}
@@ -115,18 +114,16 @@ class Bucket:
             "host": self.host,
             "x-amz-date": amz_date,
             "x-amz-content-sha256": payload,
-            "x-amz-expected-bucket-owner": self.owner,
-            "x-amz-security-token": self.credentials["SessionToken"],
         })
         h["authorization"] = authorization(method, path, query, {k: v for k, v in h.items() if k != "content-length"}, payload,
-                                           self.credentials["AccessKeyId"], self.credentials["SecretAccessKey"], amz_date, self.region, "s3")
-        url = self.base + path + (f"?{query}" if query else "")
+                                           self.credentials["AccessKeyId"], self.credentials["SecretAccessKey"], amz_date, REGION, "s3")
+        url = self.endpoint + path + (f"?{query}" if query else "")
         return urllib.request.Request(url, data=body, method=method, headers=h)
 
     def send(self, make, read):
         """Sends the request make() builds and returns read(headers, response), the whole answer
-        read inside the attempt; again on throttling, a server error, a dropped or stalled
-        connection or a conflicting write."""
+        read inside the attempt; again on throttling, a server error or a dropped or stalled
+        connection."""
         for attempt in range(ATTEMPTS):
             request = make()
             try:
@@ -135,11 +132,9 @@ class Bucket:
             except urllib.error.HTTPError as e:
                 answer = e.read()
                 e.close()
-                if (e.code in RETRIED or e.code == 409) and attempt + 1 < ATTEMPTS:
+                if e.code in RETRIED and attempt + 1 < ATTEMPTS:
                     self.sleep(2 ** attempt)
                     continue
-                if e.code == 409:
-                    raise Refused(5, f"{request.get_method()} {request.full_url}: conflicting writes after {ATTEMPTS} attempts") from e
                 raise Refused({412: 3, 404: 4}.get(e.code, 70), described(e, answer)) from e
             except (urllib.error.URLError, http.client.HTTPException, OSError) as e:
                 if attempt + 1 < ATTEMPTS:
@@ -262,47 +257,10 @@ def opener():
 def described(e, body=b""):
     try:
         root = ET.fromstring(body)
-        code = root.findtext("Code") or root.findtext(f".//{STS_NS}Code")
-        message = root.findtext("Message") or root.findtext(f".//{STS_NS}Message")
+        code, message = root.findtext("Code"), root.findtext("Message")
     except ET.ParseError:
         code, message = None, None
     return f"{e.code} {code or e.reason}: {message or ''} ({e.url})"
-
-
-def assume(base, role_arn, session, token, timeout=TIMEOUT, sleep=time.sleep):
-    """STS AssumeRoleWithWebIdentity, which is unsigned (its model's smithy.api#auth is empty), over
-    the awsQuery protocol: a form POST answered in XML; again, as a store request is, on throttling,
-    a server error or a dropped or stalled connection."""
-    form = urllib.parse.urlencode({
-        "Action": "AssumeRoleWithWebIdentity",
-        "Version": "2011-06-15",
-        "RoleArn": role_arn,
-        "RoleSessionName": session,
-        "WebIdentityToken": token,
-        "DurationSeconds": "3600",
-    }).encode()
-    request = urllib.request.Request(base.rstrip("/") + "/", data=form, method="POST",
-                                     headers={"content-type": "application/x-www-form-urlencoded; charset=utf-8"})
-    for attempt in range(ATTEMPTS):
-        try:
-            with opener().open(request, timeout=timeout) as response:
-                root = ET.fromstring(response.read())
-            break
-        except urllib.error.HTTPError as e:
-            answer = e.read()
-            if e.code in RETRIED and attempt + 1 < ATTEMPTS:
-                sleep(2 ** attempt)
-                continue
-            raise Refused(70, described(e, answer)) from e
-        except (urllib.error.URLError, http.client.HTTPException, OSError) as e:
-            if attempt + 1 < ATTEMPTS:
-                sleep(2 ** attempt)
-                continue
-            raise Refused(70, f"POST {base}: {getattr(e, 'reason', e)}") from e
-    found = root.find(f"{STS_NS}AssumeRoleWithWebIdentityResult/{STS_NS}Credentials")
-    if found is None:
-        raise Refused(70, "STS answered without credentials")
-    return {name: found.findtext(f"{STS_NS}{name}") for name in ("AccessKeyId", "SecretAccessKey", "SessionToken", "Expiration")}
 
 
 def environment(name):
@@ -313,11 +271,9 @@ def environment(name):
 
 
 def bucket():
-    region = environment("STORE_REGION")
-    name = environment("STORE_BUCKET")
-    with open(environment("AWS_CREDENTIALS")) as f:
+    with open(environment("STORE_CREDENTIALS")) as f:
         credentials = json.load(f)
-    return Bucket(f"https://{name}.s3.{region}.amazonaws.com", region, environment("STORE_OWNER"), credentials)
+    return Bucket(environment("STORE_ENDPOINT"), environment("STORE_BUCKET"), credentials)
 
 
 def checked(key):
@@ -363,14 +319,6 @@ def main(argv):
         print(bucket().put(checked(args[0]), args[1], args[2], args[3], condition))
     elif op == "delete" and len(args) == 3 and args[1] == "--if-match":
         bucket().delete(checked(args[0]), args[2])
-    elif op == "assume" and len(args) == 4:
-        role_arn, session, token_file, out = args
-        with open(token_file) as f:
-            token = f.read().strip()
-        credentials = assume(f"https://sts.{environment('STORE_REGION')}.amazonaws.com", role_arn, session, token)
-        fd = os.open(out, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        with os.fdopen(fd, "w") as f:
-            json.dump(credentials, f)
     else:
         raise usage
 

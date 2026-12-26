@@ -3,12 +3,13 @@
 Puts a repository's releases onto `https://downloads.shuwari.africa`, from a publishing workflow of
 its own that runs beside the release run at the same `v*` tag's push. The release run is untouched,
 and a host that fails neither fails nor delays a release: the next tag's run publishes what this one
-did not. The repository's role, and its `DOWNLOADS_ROLE_ARN`, `DOWNLOADS_BUCKET` and
-`DOWNLOADS_REGION` in `release`, exist once the infrastructure catalogue lists it as a download
-publisher of the product, with this workflow's file, and the repository is admitted.
+did not. The host is a Cloudflare R2 bucket. A repository publishes a product once
+`release/downloads.json` names it as the product's publisher, and its `release` environment holds the
+variables `DOWNLOADS_ENDPOINT`, `DOWNLOADS_BUCKET` and `DOWNLOADS_ACCESS_KEY_ID` and the secret
+`DOWNLOADS_SECRET_ACCESS_KEY`: an R2 key that reads and writes that bucket's objects.
 
-`.github/workflows/downloads.yml`, the file the role's trust names (`tests/downloads/gate-fixture.yml`,
-which the release gate's check reads as `exit 0, 0 lines`):
+`.github/workflows/downloads.yml` (`tests/downloads/gate-fixture.yml`, which the release gate's check
+reads as `exit 0, 0 lines`):
 
 ```yaml
 name: downloads
@@ -39,7 +40,7 @@ jobs:
     permissions:
       contents: read
       attestations: read
-      id-token: write
+      id-token: write # release-key's, for C1's subkey
     defaults:
       run:
         shell: /usr/bin/env -u GITHUB_ENV -u GITHUB_PATH -u GITHUB_ARTIFACTS /usr/bin/bash --noprofile --norc -euo pipefail -O inherit_errexit {0}
@@ -56,9 +57,10 @@ jobs:
           fingerprint: ${{ vars.C1_FINGERPRINT }}
       - uses: shuwariafrica/.github/actions/downloads@<commit>
         with:
-          role-arn: ${{ vars.DOWNLOADS_ROLE_ARN }}
+          endpoint: ${{ vars.DOWNLOADS_ENDPOINT }}
           bucket: ${{ vars.DOWNLOADS_BUCKET }}
-          region: ${{ vars.DOWNLOADS_REGION }}
+          access-key-id: ${{ vars.DOWNLOADS_ACCESS_KEY_ID }}
+          secret-access-key: ${{ secrets.DOWNLOADS_SECRET_ACCESS_KEY }}
           product: azkaban
           product-file: downloads.txt
           token: ${{ github.token }}
@@ -70,20 +72,19 @@ jobs:
 The wait job holds no credential: it reads the tag's release until GitHub answers it as published.
 The publishing job refuses a run whose own tag names no SemVer version, and, before it publishes
 anything, one where the subkey `release-key` signs with is not a live signing subkey of the key the
-host serves: C1's subkey was renewed or replaced before that key was, and an administrator applies
-the renewed key to the package-hosting root and this action's `signing/c1-public.asc`, then the run is
-made again. It lists the repository's published releases and counts one as held only where it
+host serves: C1's subkey was renewed or replaced before that key was, and an administrator puts the
+renewed key at the host's `keys/shuwari-release.asc` and in this action's `signing/c1-public.asc`, then
+the run is made again. It lists the repository's published releases and counts one as held only where it
 proves: its `/<product>/<version>/manifest.json` lists files stored at the SHA-256 its `SHA256SUMS`
 gives them, and that `SHA256SUMS` is signed by C1, under the key the host serves, for this repository
-(as `keys/publishers.json` in the host's bucket names it) and tag. A version whose paths hold a manifest that
+(as `release/downloads.json` names it) and tag. A version whose paths hold a manifest that
 does not prove stops the run red, naming them: an administrator removes them. Where what keeps it
 from proving is the served key, which lacks the key that signed its sums or holds that subkey
 expired before it signed, the run says the served key is behind C1's instead. A release whose tag
 names no SemVer version is warned of and passed over.
 
-A release the infrastructure catalogue withholds, by its exact tag in `keys/withheld.json`, a key
-of the host's bucket that the action reads and the host does not serve, is passed over where the
-host stores nothing of it, and the releases after it publish: the run's log, its step summary and
+A release that `release/downloads.json` withholds, by its exact tag, is passed over where the host
+stores nothing of it, and the releases after it publish: the run's log, its step summary and
 the product's page name it with its reason. An entry never covers what the host stores: a held
 release stays carried, with a warning; paths that do not prove stop the run as above; and where the
 host stores any path of the version without its manifest, under `/<product>/<version>/` or as the
@@ -144,33 +145,33 @@ Verify:
 ## The host's paths
 
 - `/index.html`, the host's page: C1's key, its fingerprint, the apt setup and a link to each
-  product's page. The infrastructure root writes it, and no publish can;
-- `/keys/shuwari-release.asc`, C1's public key: the infrastructure root's, as the page is;
+  product's page. An administrator puts it there, and no publish writes it;
+- `/keys/shuwari-release.asc`, C1's public key: an administrator's, as the page is;
 - `/<product>/index.html`, the product's page, from its proven releases: it links to the host's page
   for the key and the setup, and states neither;
 - `/<product>/<version>/<file>`, every file of a release and its `manifest.json`, written once;
-- `/apt/<distribution>/`, a Debian repository: `dists/<suite>/` and `pool/<suite>/<product>/`.
+- `/apt/<distribution>/`, a Debian repository: `dists/<suite>/` and `pool/<suite>/<product>/`;
+- `/locks/publish`, while a publish holds the host's lock: who holds it.
 
 `/<product>/<channel>.appinstaller` is kept free for a Windows update channel, which nothing writes.
 
-The infrastructure root also writes two keys of the bucket that the host does not serve, and the
-action reads: `keys/publishers.json`, which repository publishes each product, and
-`keys/withheld.json`, the releases the host does not carry.
+The host serves every key of the bucket, so nothing is put there that anybody may not read.
 
 ## What it accepts
 
-- The publishing job waits for the host's one lock while it holds its role session and C1's subkey:
+- The publishing job waits for the host's one lock while it holds the bucket's key and C1's subkey:
   one publish at a time needs it, and each publish's work ends inside the lock's lease.
 - `Release` and `Release.gpg` are replaced by two puts, so a client reading the pair between them sees
   a bad signature; apt reads `InRelease`, put last, first.
 - `take.sh` reads C1's and the core keys' revocations from both keyservers: an outage of either stops
   the run red, and the run is made again.
 - One release that fails its proofs keeps every later release off the host until an administrator
-  removes what the host stores of it, withholds it in the infrastructure catalogue, or both, or the
+  removes what the host stores of it, withholds it in `release/downloads.json`, or both, or the
   owner makes it a draft.
 - A release of the lock that met its own resent delete reads it as taken, and the run is red though
   its publish completed; the next run publishes nothing again and recovers the index and the page.
-- A writer's job can serve, under its own product's paths, a page of its own that states another key
-  and fingerprint. Only the host's page, `/index.html`, which the infrastructure root alone writes,
-  gives C1's key and fingerprint, and it says so; such a page stands until that product's next honest
-  run writes its page again.
+- A publishing job holds a key to the whole bucket, so it can replace or remove anything the host
+  serves: any product's files and pages, the host's own page and C1's key. No file so replaced proves,
+  none enters a signed index, and a run stops where the served key is not this action's; but a page or
+  a directly fetched file stays replaced until a run or an administrator finds it, and only C1's key
+  obtained elsewhere shows it to whoever fetches it.

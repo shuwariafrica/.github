@@ -3,18 +3,16 @@
 a directory, STORE_ROOT, which holds each object at its key, so an apt client reads the repository
 there through file:. Each object's ETag, SHA-256, type, caching and time are under STORE_ROOT/.meta;
 every call is appended to STORE_ROOT/.calls as `<time> <caller> <command> <key> <exit>`, the caller
-being STORE_CALLER and an empty key `-`. Each call holds STORE_ROOT/.flock, so each is atomic as S3's
+being STORE_CALLER and an empty key `-`. Each call holds STORE_ROOT/.flock, so each is atomic as R2's
 requests are. Outside that hold, a list of an apt pool answers STORE_LIST_DELAY seconds after it read
 the keys, and a put into an apt pool waits STORE_POOL_DELAY seconds before it writes, which a test
 sets to order two publishes' reads and writes. head's `date` is this machine's clock, its
-`last_modified` the object's .meta time. A delete's If-Match of `*` matches any ETag, as S3's does.
-As store.py does, every command but list refuses (64) a key outside its grammar, and list prints a
+`last_modified` the object's .meta time. As store.py does, every command but list refuses (64) a key outside its grammar, and list prints a
 key holding a character outside it percent-encoded; `read` answers 3 where the object's ETag is not
 the one named, and 70 for a range past its end.
-`assume` writes a session for the web identity token it is handed, mode 600, as store.py's does, once
-the token file holds one; every other command refuses, 64, as store.py's does, unless AWS_CREDENTIALS
-names a session file. With STORE_LOCK_RESENT set, a put of locks/publish where none is writes it and
-answers 412, as S3 answers store.py's resend of a put whose first attempt took effect.
+Every command refuses, 64, unless STORE_CREDENTIALS names a file. With STORE_LOCK_RESENT set, a put
+of locks/publish where none is writes it and answers 412, as R2 answers store.py's resend of a put
+whose first attempt took effect.
 """
 
 import fcntl
@@ -65,7 +63,7 @@ def write(key, source, content_type, cache_control):
 
 def run(argv):
     op, args = argv[0], argv[1:]
-    if op != "assume" and not os.path.isfile(os.environ.get("AWS_CREDENTIALS", "")):
+    if not os.path.isfile(os.environ.get("STORE_CREDENTIALS", "")):
         return 64, op, []
     if op in ("put", "get", "read", "head", "delete") and args and unread(args[0]):
         return 64, args[0], []
@@ -77,11 +75,8 @@ def run(argv):
         if args[4:] == ["--create"] and key == "locks/publish" and os.environ.get("STORE_LOCK_RESENT"):
             write(key, source, content_type, cache_control)
             return 3, key, []
-        if args[4:5] == ["--replace"]:
-            if held is None:
-                return 4, key, []
-            if held["etag"] != args[5]:
-                return 3, key, []
+        if args[4:5] == ["--replace"] and (held is None or held["etag"] != args[5]):
+            return 3, key, []
         return 0, key, [write(key, source, content_type, cache_control)]
     if op == "get":
         key, out = args
@@ -120,20 +115,12 @@ def run(argv):
                 if key.startswith(prefix):
                     keys.append(key)
         return 0, prefix, [urllib.parse.quote(k, safe="/+") for k in sorted(keys)]
-    if op == "assume":
-        role, session, token, out = args
-        if not open(token).read().strip():
-            return 70, role, []
-        fd = os.open(out, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        with os.fdopen(fd, "w") as f:
-            json.dump({"AccessKeyId": "ASIASTANDIN", "SecretAccessKey": "stand-in", "SessionToken": session, "Expiration": "-"}, f)
-        return 0, f"{role}@{session}", []
     if op == "delete":
         key, flag, etag = args
         held = meta(key)
         if held is None:
             return 4, key, []
-        if flag != "--if-match" or etag not in (held["etag"], "*"):
+        if flag != "--if-match" or etag != held["etag"]:
             return 3, key, []
         os.unlink(os.path.join(ROOT, key))
         os.unlink(meta_path(key))

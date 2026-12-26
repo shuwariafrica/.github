@@ -4,7 +4,7 @@
 # release counts as held, a pool package enters a signed index and a release reaches its page:
 # <product>/<version>/SHA256SUMS and SHA256SUMS.asc are stored, and the signature verifies under the
 # key the host serves (C1_SERVED) as release-key's verify.sh's certificate form checks it, naming the
-# product's publishing repository by its id (PUBLISHERS, the host's keys/publishers.json) and
+# product's publishing repository by its id (PUBLISHERS, release/downloads.json's publishers) and
 # refs/tags/v<version>.
 #   prove.sh sums <product> <version>
 #       prints the proven sums, `<sha256> <name>` a line;
@@ -45,7 +45,7 @@ fetched() { # key, out
   esac
 }
 
-stored_sha256() { # key: the SHA-256 S3 holds for it, empty where none is stored
+stored_sha256() { # key: the SHA-256 the store holds for it, empty where none is stored
   local head status=0
   head=$("${STORE}" head "$1") || status=$?
   case ${status} in
@@ -83,7 +83,7 @@ behind() { # signature, signed file
 sums() { # product, version
   local product=$1 version=$2 id status line why key
   id=$(jq -r --arg p "${product}" '.[$p].repository_id // empty' "${PUBLISHERS}")
-  [[ ${id} =~ ^[1-9][0-9]*$ ]] || unproven '%s has no publisher in keys/publishers.json' "${product}"
+  [[ ${id} =~ ^[1-9][0-9]*$ ]] || unproven '%s has no publisher in release/downloads.json' "${product}"
   mkdir -p "${WORK}/release" "${WORK}/published"
   status=0
   # shellcheck disable=SC2310 # fetched returns 0 or 4 itself and exits on any other status
