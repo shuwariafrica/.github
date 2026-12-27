@@ -8,21 +8,29 @@
       <sha256>` per package
   page.py check-manifest <manifest> <product> <version>
       refuses a manifest not of the shape `manifest` writes for that product and version
-  page.py product <product> <directory> <out> [<withheld>]
+  page.py product <product> <directory> <out> <named> [<withheld>]
       writes the product's page, <product>/index.html, from the manifests in <directory>, each
-      checked again and one that fails left off and named; it links to the host's own page for C1's
-      key and the apt setup, and states neither itself. <withheld> is catch-up.sh's list of the
-      releases it passed over as withheld, `[{"tag": ..., "reason": ...}]`: the page names each the
-      host does not carry, with its reason, and lists none of them as a release
+      `<version>.json`, checked again and one that fails left off and named, with the day C1 signed it
+      in `<version>.day` beside it where that is known. The page offers one version and names no other:
+      the one <named>, or for an empty <named> what `offered` says; it links to the host's own page for C1's key and the apt setup, and states neither
+      itself. <withheld> is catch-up.sh's list of the releases it passed over as withheld,
+      `[{"tag": ..., "reason": ...}]`: the page names each the host does not carry, with its reason, and
+      offers none of them
+  page.py each <product> <directory> <out directory>
+      writes <version>.html for each release in <directory>, read as `product` reads it: the product's
+      page as it is where that version is the one offered, for whoever is sent to the version her own
+      office takes
   page.py order
       prints the SemVer versions it reads, one a line, in precedence order, lowest first
 
 A product file is the product's own text, in its release, from its guide: fields `Name` (one line),
 `Description`, `Install` and `Verify`, each `Field: text` with continuation lines indented by one
 space and ` .` for an empty line, as a Debian control field is. It is shown as text, never as markup.
-Exit 65 for a product file refused, 66 for a manifest refused, 64 for usage.
+Exit 65 for a product file refused, 66 for a manifest refused, 67 where <named> is none of the releases
+in <directory>, with nothing written, 64 for usage.
 """
 
+import datetime
 import html
 import json
 import os
@@ -162,6 +170,17 @@ def precedence(version):
     return (triple, 0, ids)
 
 
+def offered(manifests, named=""):
+    """The one version to take: the one named. Where none is, the newest release from 1.0.0 on, and until there is one
+    the newest of all, a pre-release among them, since before 1.0.0 nothing older need still work with what stands
+    today."""
+    if named:
+        return next((m for m in manifests if m["version"] == named), None)
+    ordered = sorted(manifests, key=lambda m: precedence(m["version"]))
+    stable = [m for m in ordered if m["channel"] == "release" and precedence(m["version"])[0][0] > 0]
+    return (stable or ordered or [None])[-1]
+
+
 def e(text):
     return html.escape(text, quote=True)
 
@@ -176,25 +195,34 @@ def file_item(m, f):
             f"<br><small>SHA-256 <code>{e(f['sha256'])}</code></small></li>")
 
 
-def release_section(m, heading):
-    parts = [f"<h2>{e(heading)} {e(m['version'])}</h2>"]
+def spoken(day):
+    d = datetime.date.fromisoformat(day)
+    return f"{d.day} {d:%B} {d.year}"
+
+
+def taking(m, day):
+    """How to take the version: each file for Windows as one press, and the packages by apt."""
+    name, version = m["about"]["name"], m["version"]
+    windows = [f for f in m["files"] if f["name"].lower().endswith(WINDOWS)]
+    parts = []
+    for f in windows:
+        kind = "" if len(windows) == 1 else f" ({f['name'].rpartition('.')[2]})"
+        facts = [f["name"], f"{max(1, round(f['size'] / 1e6))} MB", *([spoken(day)] if day else [])]
+        parts.append(f"<p class=\"take\"><a href=\"{e(href(m['product'], version, f['name']))}\">Download {e(name)} {e(version)}{e(kind)}</a></p>\n"
+                     f"<p>{e(', '.join(facts))}</p>")
+    if not windows:
+        parts.append(f"<p class=\"version\">{e(name)} {e(version)}{e(', ' + spoken(day)) if day else ''}</p>")
     by_distribution = {}
     for p in m["packages"]:
         by_distribution.setdefault(p["distribution"], []).append(p)
     for distribution, packages in sorted(by_distribution.items()):
         suites = sorted({p["suite"] for p in packages})
         names = " ".join(sorted({p["package"] for p in packages}))
-        parts.append(f"<h3>{e(distribution.capitalize())}, from the host's apt repository</h3>")
+        parts.append(f"<h2>{e(distribution.capitalize())}, from the host's apt repository</h2>")
         parts.append(f"<p>With the repository set up as <a href=\"/index.html\">the host's page</a> sets it out, its suite "
                      f"<code>{e(' '.join(suites))}</code> among your <code>Suites</code>:</p>")
         parts.append(f"<pre>{e('sudo apt update && sudo apt install ' + names)}</pre>")
         parts.append("<ul>" + "".join(f"<li><code>{e(p['package'])}</code> {e(p['version'])} ({e(p['architecture'])})</li>" for p in packages) + "</ul>")
-    windows = [f for f in m["files"] if f["name"].lower().endswith(WINDOWS)]
-    if windows:
-        parts.append("<h3>Windows</h3><ul>" + "".join(file_item(m, f) for f in windows) + "</ul>")
-    others = [f for f in m["files"] if f not in windows]
-    if others:
-        parts.append("<h3>The release's files</h3><ul>" + "".join(file_item(m, f) for f in others) + "</ul>")
     return "\n".join(parts)
 
 
@@ -203,37 +231,27 @@ def withheld_section(withheld):
     return f"<h2>Withheld</h2>\n<p>This host does not carry these releases.</p>\n<ul>{items}</ul>"
 
 
-def product_page(product, manifests, withheld=()):
-    # A release the host carries is listed as one, whatever an entry says of it.
+def product_page(product, manifests, withheld=(), days=None, named=""):
+    # A release the host carries is not named as withheld, whatever an entry says of it.
     carried = {m["version"] for m in manifests}
     withheld = sorted((w for w in withheld if w["tag"][1:] not in carried), key=lambda w: precedence(w["tag"][1:]))
-    released = sorted((m for m in manifests if m["channel"] == "release"), key=lambda m: precedence(m["version"]))
-    previews = sorted((m for m in manifests if m["channel"] == "preview"), key=lambda m: precedence(m["version"]))
-    current = released[-1] if released else None
-    newest = previews[-1] if previews else None
-    if newest and current and precedence(newest["version"]) < precedence(current["version"]):
-        newest = None
-    shown = current or newest
+    shown = offered(manifests, named)
     if shown is None:
-        body = "<p>Nothing of this product is published yet.</p>"
-        if withheld:
-            body += "\n" + withheld_section(withheld)
         name = product
+        parts = ["<p>Nothing of this product is published yet.</p>"]
     else:
         a = shown["about"]
         name = a["name"]
-        parts = [f"<p class=\"text\">{e(a['description'])}</p>",
-                 "<p>C1's key, its fingerprint and the apt repository's setup are on <a href=\"/index.html\">the host's page</a>.</p>"]
-        if current:
-            parts.append(release_section(current, "Release"))
-        if newest:
-            parts.append("<div class=\"preview\"><p>Pre-releases come from their own suite, which a releases-only line never reads.</p>"
-                         + release_section(newest, "Pre-release") + "</div>")
-        if withheld:
-            parts.append(withheld_section(withheld))
-        parts.append(f"<h2>Installing</h2><p class=\"text\">{e(a['install'])}</p>")
-        parts.append(f"<h2>Checking the files</h2><p class=\"text\">{e(a['verify'])}</p>")
-        body = "\n".join(parts)
+        parts = [taking(shown, (days or {}).get(shown["version"])),
+                 f"<p class=\"text\">{e(a['description'])}</p>",
+                 f"<h2>Installing</h2>\n<p class=\"text\">{e(a['install'])}</p>"]
+        if shown["files"]:
+            parts.append("<h2>Its files</h2>\n<ul>" + "".join(file_item(shown, f) for f in shown["files"]) + "</ul>")
+        parts.append(f"<h2>Checking the files</h2>\n<p>The release key and its fingerprint are on <a href=\"/index.html\">the host's page</a>.</p>\n"
+                     f"<p class=\"text\">{e(a['verify'])}</p>")
+    if withheld:
+        parts.append(withheld_section(withheld))
+    body = "\n".join(parts)
     return f"""<!doctype html>
 <html lang="en">
 <head>
@@ -245,18 +263,36 @@ body {{ font: 16px/1.5 system-ui, sans-serif; margin: 0 auto; max-width: 52rem; 
 pre, code {{ font-family: ui-monospace, monospace; font-size: 0.9em; }}
 pre {{ background: #f2f2f2; padding: 0.75rem; overflow-x: auto; }}
 .text {{ white-space: pre-wrap; }}
-.preview {{ border-left: 4px solid #c77700; padding-left: 1rem; }}
+.take {{ margin: 1.5rem 0 0.5rem; }}
+.take a {{ background: #0b57d0; border-radius: 0.5rem; color: #fff; display: inline-block; font-size: 1.25rem; font-weight: 600; padding: 0.75rem 1.5rem; text-decoration: none; }}
+.version {{ font-size: 1.25rem; font-weight: 600; }}
 small code {{ word-break: break-all; }}
-@media (prefers-color-scheme: dark) {{ body {{ color: #e8e8e8; background: #121212; }} pre {{ background: #232323; }} a {{ color: #8ab4f8; }} }}
+@media (prefers-color-scheme: dark) {{ body {{ color: #e8e8e8; background: #121212; }} pre {{ background: #232323; }} a {{ color: #8ab4f8; }} .take a {{ color: #fff; }} }}
 </style>
 </head>
 <body>
-<p><a href="/index.html">Shuwari Africa downloads</a></p>
 <h1>{e(name)}</h1>
 {body}
+<p><a href="/index.html">All Shuwari Africa downloads</a></p>
 </body>
 </html>
 """
+
+
+def releases(product, directory):
+    """The manifests in <directory>, each that is not of its shape left off and named, and the day of each release that
+    has one."""
+    found, days = [], {}
+    for name in sorted(n for n in os.listdir(directory) if n.endswith(".json")):
+        path = os.path.join(directory, name)
+        try:
+            m = json.load(open(path, encoding="utf-8"))
+            found.append(shaped(m, product, m.get("version") if isinstance(m, dict) else ""))
+            if os.path.exists(day := f"{path[:-len('.json')]}.day"):
+                days[m["version"]] = open(day).read().strip() or None
+        except (ValueError, UnicodeDecodeError, TypeError, Refused) as error:
+            print(f"::warning::page.py: {name} is left off {product}'s page: {error}", file=sys.stderr)
+    return found, days
 
 
 def main(argv):
@@ -274,19 +310,20 @@ def main(argv):
         versions = [line for line in sys.stdin.read().splitlines() if line]
         for version in sorted(versions, key=precedence):
             print(version)
-    elif argv[:1] == ["product"] and len(argv) in (4, 5):
-        product, directory, out = argv[1:4]
-        withheld = withheld_list(argv[4]) if len(argv) == 5 else []
-        found = []
-        for name in sorted(os.listdir(directory)):
-            path = os.path.join(directory, name)
-            try:
-                m = json.load(open(path, encoding="utf-8"))
-                found.append(shaped(m, product, m.get("version") if isinstance(m, dict) else ""))
-            except (ValueError, UnicodeDecodeError, TypeError, Refused) as error:
-                print(f"::warning::page.py: {name} is left off {product}'s page: {error}", file=sys.stderr)
+    elif argv[:1] == ["product"] and len(argv) in (5, 6):
+        product, directory, out, named = argv[1:5]
+        withheld = withheld_list(argv[5]) if len(argv) == 6 else []
+        found, days = releases(product, directory)
+        if named and offered(found, named) is None:
+            raise Refused(67, f"{product}'s page is to offer {named}, which is no release that stands and proves")
         with open(out, "w") as f:
-            f.write(product_page(product, found, withheld))
+            f.write(product_page(product, found, withheld, days, named))
+    elif argv[:1] == ["each"] and len(argv) == 4:
+        product, directory, out = argv[1:4]
+        found, days = releases(product, directory)
+        for m in found:
+            with open(os.path.join(out, f"{m['version']}.html"), "w") as f:
+                f.write(product_page(product, [m], days=days, named=m["version"]))
     else:
         raise Refused(64, __doc__.split("\n\n")[1])
 

@@ -147,9 +147,17 @@ Verify:
 - `/index.html`, the host's page: C1's key, its fingerprint, the apt setup and a link to each
   product's page. An administrator puts it there, and no publish writes it;
 - `/keys/shuwari-release.asc`, C1's public key: an administrator's, as the page is;
-- `/<product>/index.html`, the product's page, from its proven releases: it links to the host's page
-  for the key and the setup, and states neither;
+- `/<product>/index.html`, the product's page, from its proven releases. It offers one version, with
+  the day C1 signed it, and names no other: the one `/<product>/offered.txt` names. Without that file it
+  is the newest release from 1.0.0 on, and until there is one the newest version of all, a pre-release or
+  not, since an older one need not work with what stands today. It links to the host's page for C1's
+  key, and names what the host withholds;
+- `/<product>/offered.txt`, the version for whoever comes to the page, where the newest is not yet for
+  everybody: an administrator's, and no publish writes it. Where it names a release that does not stand
+  or does not prove, the page is left as it was, with a warning;
 - `/<product>/<version>/<file>`, every file of a release and its `manifest.json`, written once;
+- `/<product>/<version>/index.html`, the product's page as it is where that version is the one offered:
+  where an office sends whoever needs the version it takes;
 - `/apt/<distribution>/`, a Debian repository: `dists/<suite>/` and `pool/<suite>/<product>/`;
 - `/locks/publish`, while a publish holds the host's lock: who holds it.
 

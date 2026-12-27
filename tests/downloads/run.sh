@@ -355,8 +355,29 @@ case_a_pre_release_stays_in_its_own_suite() {
   versions_are "${s}" resolute azkaban-app 1.2.3
   versions_are "${s}" resolute-preview azkaban-app 1.3.0~alpha.1
   verifies "${s}" resolute-preview
-  holds "${s}/azkaban/index.html" 'Release 1.2.3'
-  holds "${s}/azkaban/index.html" 'Pre-release 1.3.0-alpha.1'
+  # From 1.0.0 on the page offers the release, and says nothing of a pre-release of the next.
+  holds "${s}/azkaban/index.html" '>Download Azkaban 1.2.3</a>'
+  lacks_text "${s}/azkaban/index.html" '1.3.0-alpha.1'
+}
+
+# Before 1.0.0 an older release need not work with what stands today, so the page offers the newest
+# version, a pre-release or not, with the day C1 signed it, and names no other.
+case_before_one_the_page_offers_the_newest_and_no_other() {
+  local d version page
+  d=$(fresh newest)
+  mkdir "${d}/pages"
+  printf 'Azkaban-setup.exe %064d 53312304\n' 0 >"${d}/files"
+  : >"${d}/packages"
+  for version in 0.1.1:release 0.2.0-alpha.9:preview 0.2.0-alpha.10:preview; do
+    "${work}/tree/actions/downloads/page.py" manifest azkaban "${version%:*}" "${version#*:}" "${product_file}" "${d}/files" "${d}/packages" >"${d}/pages/${version%:*}.json"
+  done
+  printf '2026-12-27\n' >"${d}/pages/0.2.0-alpha.10.day"
+  page="${d}/page.html"
+  "${work}/tree/actions/downloads/page.py" product azkaban "${d}/pages" "${page}" ''
+  holds "${page}" 'href="/azkaban/0.2.0-alpha.10/Azkaban-setup.exe">Download Azkaban 0.2.0-alpha.10</a>'
+  holds "${page}" 'Azkaban-setup.exe, 53 MB, 27 December 2026'
+  lacks_text "${page}" '0.1.1'
+  lacks_text "${page}" '0.2.0-alpha.9'
 }
 
 case_an_older_release_published_later_joins_the_index() {
@@ -367,24 +388,24 @@ case_an_older_release_published_later_joins_the_index() {
   publish "${d}" older VERSION=1.1.0 DEBS="${debs_110}" FILES="${files_110}"
   expect "${d}" older 0 'published azkaban 1.1.0 (release)'
   versions_are "${s}" resolute azkaban-app '1.1.0 1.2.3'
-  holds "${s}/azkaban/index.html" 'Release 1.2.3'
-  lacks_text "${s}/azkaban/index.html" 'Release 1.1.0'
+  holds "${s}/azkaban/index.html" '>Download Azkaban 1.2.3</a>'
+  lacks_text "${s}/azkaban/index.html" '1.1.0'
 }
 
 # The same release published again, its index the same, keeps every object written once, its
-# index's by-hash copies among them, and writes again only the canonical index files, the page and
-# the lock.
+# index's by-hash copies among them, and writes again only the canonical index files, the product's
+# page and the release's own, and the lock.
 case_the_same_release_again_writes_nothing_new() {
   local d s before after written
   d=$(fresh again)
   s="${d}/store"
   publish "${d}" first
-  before=$(cd "${s}/.meta" && find azkaban/1.2.3 apt/ubuntu/pool apt/ubuntu/dists/resolute/main/binary-amd64/by-hash -type f -print0 | sort -z | xargs -0 sha256sum)
+  before=$(cd "${s}/.meta" && find azkaban/1.2.3 apt/ubuntu/pool apt/ubuntu/dists/resolute/main/binary-amd64/by-hash -type f ! -name index.html.json -print0 | sort -z | xargs -0 sha256sum)
   publish "${d}" second
   expect "${d}" second 0 'kept azkaban/1.2.3/manifest.json'
-  after=$(cd "${s}/.meta" && find azkaban/1.2.3 apt/ubuntu/pool apt/ubuntu/dists/resolute/main/binary-amd64/by-hash -type f -print0 | sort -z | xargs -0 sha256sum)
+  after=$(cd "${s}/.meta" && find azkaban/1.2.3 apt/ubuntu/pool apt/ubuntu/dists/resolute/main/binary-amd64/by-hash -type f ! -name index.html.json -print0 | sort -z | xargs -0 sha256sum)
   [[ ${before} == "${after}" ]] || fail 'a written-once object changed'
-  written=$(puts "${s}" second '^(locks/publish|azkaban/index[.]html|apt/ubuntu/dists/resolute/(InRelease|Release|Release[.]gpg|main/binary-amd64/Packages|main/binary-amd64/Packages[.]gz))$')
+  written=$(puts "${s}" second '^(locks/publish|azkaban/(1[.]2[.]3/)?index[.]html|apt/ubuntu/dists/resolute/(InRelease|Release|Release[.]gpg|main/binary-amd64/Packages|main/binary-amd64/Packages[.]gz))$')
   [[ -z ${written} ]] || fail "the second run put ${written}"
 }
 
@@ -720,6 +741,8 @@ case_the_page_encodes_each_segment_of_a_link() {
   publish "${d}" run VERSION=1.2.3+b5 DEBS="${debs_123b5}" FILES="${files_123b5}" REPOSITORY_REF="${AZKABAN_ID}:refs/tags/v1.2.3+b5"
   expect "${d}" run 0 'published azkaban 1.2.3+b5 (release)'
   holds "${s}/azkaban/index.html" 'href="/azkaban/1.2.3%2Bb5/azkaban-app_1.2.3%2Bb5_x64.msix"'
+  # The day of the run's own signature, beside its file.
+  grep -qE 'azkaban-app_1\.2\.3\+b5_x64\.msix, 1 MB, [1-3]?[0-9] [A-Z][a-z]+ 20[0-9]{2}</p>' "${s}/azkaban/index.html" || fail 'the page gives no day for what this run published'
 }
 
 # A manifest stored as a writer can, its release's sums signed by C1 and every file listed at its
@@ -742,7 +765,7 @@ case_a_manifest_not_of_its_shape_is_left_off_the_page() {
   expect "${d}" run 0 'azkaban 9.0.0 is left off its page'
   lacks_text "${s}/azkaban/index.html" 'example.invalid'
   lacks_text "${s}/azkaban/index.html" '9.0.0'
-  holds "${s}/azkaban/index.html" 'Release 1.2.3'
+  holds "${s}/azkaban/index.html" '>Download Azkaban 1.2.3</a>'
 }
 
 # The action's step, as the runner runs it, from the tree step_tree names (the tree under test by
@@ -1250,9 +1273,9 @@ case_a_runs_own_withheld_tag_publishes_nothing_of_it() {
   taken_are 'v1.1.0 0'
   lacks "${s}" azkaban/1.2.0/manifest.json apt/ubuntu/pool/resolute/azkaban/azkaban-app_1.2.0_amd64.deb
   versions_are "${s}" resolute azkaban-app 1.1.0
-  holds "${s}/azkaban/index.html" '<h2>Release 1.1.0</h2>'
+  holds "${s}/azkaban/index.html" '>Download Azkaban 1.1.0</a>'
   holds "${s}/azkaban/index.html" '<li><code>v1.2.0</code>: Its installer is withdrawn.</li>'
-  lacks_text "${s}/azkaban/index.html" '1.2.0</h2>'
+  lacks_text "${s}/azkaban/index.html" 'Azkaban 1.2.0'
   lacks_text "${s}/azkaban/index.html" '/azkaban/1.2.0/'
 }
 
@@ -1368,7 +1391,33 @@ case_a_withheld_release_whose_pool_package_is_stored_stops_the_run() {
   [[ -z ${written} ]] || fail "the run wrote ${written}"
 }
 
-# A release the host carries is listed as one, whatever the withheld list says of it: the page names
+# The newest may be for one office alone, so the page offers the version an administrator names; and where
+# that one does not stand, the page stays as it was, and the release is published all the same.
+case_the_page_offers_the_named_version_and_stays_where_that_is_not_there() {
+  local d s
+  d=$(fresh named)
+  s="${d}/store"
+  publish "${d}" older VERSION=1.1.0 DEBS="${debs_110}" FILES="${files_110}"
+  printf '1.1.0\n' >"${d}/offered"
+  planted "${s}" azkaban/offered.txt "${d}/offered"
+  publish "${d}" newer
+  expect "${d}" newer 0 'published azkaban 1.2.3 (release)'
+  holds "${s}/azkaban/index.html" '>Download Azkaban 1.1.0</a>'
+  lacks_text "${s}/azkaban/index.html" '1.2.3'
+  # Each release has a page of its own beside its files, which offers it whatever is named.
+  holds "${s}/azkaban/1.2.3/index.html" '>Download Azkaban 1.2.3</a>'
+  lacks_text "${s}/azkaban/1.2.3/index.html" '1.1.0'
+  holds "${s}/azkaban/1.1.0/index.html" '>Download Azkaban 1.1.0</a>'
+  meta_is "${s}" azkaban/1.2.3/index.html cache_control 'public, max-age=60'
+  removed "${s}" azkaban/offered.txt
+  printf '9.9.9\n' >"${d}/offered"
+  planted "${s}" azkaban/offered.txt "${d}/offered"
+  publish "${d}" preview VERSION=1.3.0-alpha.1 CHANNEL=preview DEBS="${debs_130a1}" FILES="${files_130a1}"
+  expect "${d}" preview 0 "azkaban/index.html is left as it stands: azkaban/offered.txt names '9.9.9'"
+  holds "${s}/azkaban/index.html" '>Download Azkaban 1.1.0</a>'
+}
+
+# A release the host carries stands, whatever the withheld list says of it: the page names
 # as withheld only the releases it does not carry.
 case_the_page_names_as_withheld_only_releases_the_host_does_not_carry() {
   local d s
@@ -1377,7 +1426,7 @@ case_the_page_names_as_withheld_only_releases_the_host_does_not_carry() {
   jq -n '[{tag: "v1.2.3", reason: "Carried after all."}, {tag: "v1.1.0", reason: "Not carried."}]' >"${d}/withheld.json"
   publish "${d}" run WITHHELD="${d}/withheld.json"
   expect "${d}" run 0 'published azkaban 1.2.3 (release)'
-  holds "${s}/azkaban/index.html" '<h2>Release 1.2.3</h2>'
+  holds "${s}/azkaban/index.html" '>Download Azkaban 1.2.3</a>'
   holds "${s}/azkaban/index.html" '<li><code>v1.1.0</code>: Not carried.</li>'
   lacks_text "${s}/azkaban/index.html" 'Carried after all.'
 }
