@@ -8,8 +8,8 @@
 # refs/tags/v<version>.
 #   prove.sh sums <product> <version>
 #       prints the proven sums, `<sha256> <name>` a line;
-#   prove.sh release <product> <version> <manifest out>
-#       also its manifest, written to <manifest out>: its shape (page.py check-manifest), every file it
+#   prove.sh release <product> <version> <version>.json
+#       also its manifest, written to that path, and the day C1 signed it to <version>.day beside it: its shape (page.py check-manifest), every file it
 #       lists stored at <product>/<version>/<name> at the SHA-256 the sums give it (SHA256SUMS and
 #       its signature at their own), every file the sums name among them but those WITHHELD_FILES'
 #       patterns match, which it lists none of and the host stores none of, and every package it
@@ -157,6 +157,7 @@ release() { # product, version, manifest out
     stored=$(stored_sha256 "${key}")
     [[ ${stored} == "${sha}" ]] || unproven '%s is not stored at the SHA-256 the sums give it' "${key}"
   done <"${WORK}/packages"
+  signed_day "${WORK}/release/SHA256SUMS.asc" >"${out%.json}.day"
   cp -- "${WORK}/manifest.json" "${out}"
 }
 

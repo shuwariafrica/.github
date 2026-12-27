@@ -8,9 +8,10 @@
 #   - the suite's index again from the packages C1's proven releases name (apt.sh index), refused
 #     before it is signed where it leaves out a package of this release, and the product's page,
 #     <product>/index.html, from its proven releases and this one (page.py);
-#   - last, its manifest, <product>/<version>/manifest.json, by which a later run counts it held once
-#     it proves (prove.sh): a release that stopped before it is published again whole.
-# `publish.sh --refresh` writes again both suites' indexes and the product's page alone, which every
+#   - its manifest, <product>/<version>/manifest.json, by which a later run counts it held once
+#     it proves (prove.sh): a release that stopped before it is published again whole;
+#   - last, each proven release's own page, <product>/<version>/index.html (page.py each).
+# `publish.sh --refresh` writes again both suites' indexes and the product's pages alone, which every
 # run does, so a lost or stale index or page recovers at any publisher's next run. Where PUBLISHED
 # names a file, a release's publish adds its packages' keys to it, and a refresh holds both indexes
 # to every key it holds: the packages the run published. Where WITHHELD names catch-up.sh's list of
@@ -143,7 +144,7 @@ held_otherwise() {
 # The product's page, from every release of it that proves, and <manifest> for this run's release,
 # which is not stored until the page and the index are written.
 page() { # [manifest]
-  local own=${1:-} listed key version status page_type why
+  local own=${1:-} listed key version status page_type why file offered
   mkdir -p "${WORK}/pages"
   listed=$("${STORE}" list "${PRODUCT}/")
   while IFS= read -r key; do
@@ -162,10 +163,43 @@ page() { # [manifest]
       *) exit "${status}" ;;
     esac
   done <<<"${listed}"
-  [[ -z ${own} ]] || cp -- "${own}" "${WORK}/pages/${VERSION}.json"
-  "${HERE}/page.py" product "${PRODUCT}" "${WORK}/pages" "${WORK}/page.html" ${WITHHELD:+"${WITHHELD}"}
+  if [[ -n ${own} ]]; then
+    cp -- "${own}" "${WORK}/pages/${VERSION}.json"
+    for file in "${files[@]}"; do
+      [[ ${file##*/} != SHA256SUMS.asc ]] || signed_day "${file}" >"${WORK}/pages/${VERSION}.day"
+    done
+  fi
+  # The version an administrator names for whoever comes to the page: the newest may be one that not every
+  # office takes yet.
+  : >"${WORK}/offered"
+  status=0
+  "${STORE}" get "${PRODUCT}/offered.txt" "${WORK}/offered" || status=$?
+  ((status == 0 || status == 4)) || exit "${status}"
+  offered=$(tr -d '[:space:]' <"${WORK}/offered")
+  status=0
+  "${HERE}/page.py" product "${PRODUCT}" "${WORK}/pages" "${WORK}/page.html" "${offered}" ${WITHHELD:+"${WITHHELD}"} || status=$?
+  if ((status == 67)); then
+    # The last page that was right serves better than one that offers another version than the named.
+    printf '::warning::%s/index.html is left as it stands: %s/offered.txt names %s, which does not stand here and prove\n' "${PRODUCT}" "${PRODUCT}" "${offered@Q}" >&2
+    return
+  fi
+  ((status == 0)) || exit "${status}"
   page_type=$(content_type index.html)
   "${STORE}" put "${PRODUCT}/index.html" "${WORK}/page.html" "${page_type}" "${REPLACED}" >/dev/null
+}
+
+# Each release's own page, at <product>/<version>/, from what `page` proved. After the manifest, since a version that
+# holds a file and no manifest is one whose publish stopped.
+release_pages() {
+  local page_type file name
+  mkdir -p "${WORK}/each"
+  "${HERE}/page.py" each "${PRODUCT}" "${WORK}/pages" "${WORK}/each"
+  page_type=$(content_type index.html)
+  for file in "${WORK}/each"/*.html; do
+    [[ -f ${file} ]] || continue
+    name=${file##*/}
+    "${STORE}" put "${PRODUCT}/${name%.html}/index.html" "${file}" "${page_type}" "${REPLACED}" >/dev/null
+  done
 }
 
 write() {
@@ -182,6 +216,7 @@ write() {
   page "${WORK}/manifest.json"
   manifest_type=$(content_type manifest.json)
   put_once "${PRODUCT}/${VERSION}/manifest.json" "${WORK}/manifest.json" "${manifest_type}"
+  release_pages
   [[ -z ${PUBLISHED:-} ]] || cat -- "${WORK}/own" >>"${PUBLISHED}"
   printf 'published %s %s (%s): %d files, %d packages\n' "${PRODUCT}" "${VERSION}" "${CHANNEL}" "${#files[@]}" "${#debs[@]}"
 }
@@ -194,6 +229,7 @@ refresh() {
     "${HERE}/apt.sh" index "${APT_DISTRIBUTION}" "${suite}" "${required[@]}"
   done
   page
+  release_pages
   printf 'refreshed apt/%s/dists/%s and %s-preview, and %s/index.html\n' "${APT_DISTRIBUTION}" "${APT_RELEASE}" "${APT_RELEASE}" "${PRODUCT}"
 }
 

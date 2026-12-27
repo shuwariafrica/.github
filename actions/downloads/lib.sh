@@ -55,6 +55,15 @@ put_once() { # key, file, content type
   esac
 }
 
+# The day (UTC, 2026-12-27) on which the detached OpenPGP signature in <file> says it was made; empty where it says none.
+# It is worth what the signature is: the caller verified it, or has just had it made.
+signed_day() { # file
+  local home seconds
+  home=$(mktemp -d -p "${WORK:?}")
+  seconds=$(gpg --homedir "${home}" --batch --list-packets "$1" 2>/dev/null | awk '!found && match($0, /, created [0-9]+,/) { found = 1; print substr($0, RSTART + 10, RLENGTH - 11) }') || seconds=''
+  [[ -z ${seconds} ]] || date -u -d "@${seconds}" +%F
+}
+
 # withheld-files' patterns, one a line, from its text as the input gives it, any whitespace between
 # them; refuses a pattern that is not a file name with `*` among its characters, one that is `*`
 # alone, and one that would withhold SHA256SUMS, its signature or a manifest, which the host serves
